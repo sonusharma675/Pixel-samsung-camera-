@@ -40,34 +40,34 @@ object ColorPipelineMath {
     }
 
     /**
-     * Apple-style Smart HDR tone curve:
-     * - Lifts deep shadows smoothly without crushing blacks
-     * - Compresses bright highlights with a natural photographic shoulder
-     * - Applies a subtle filmic S-curve around mid-gray
+     * Crisp iPhone-style Smart HDR tone curve:
+     * - Anchors pure black (0.0) and pure white (1.0) so photos never look hazy or washed out
+     * - Gently opens deep shadows without lifting the black floor into gray
+     * - Rolls off highlights smoothly with a natural photographic shoulder
      */
     fun applyToneCurve(v: Float, shadowLift: Float, highlightRolloff: Float, contrast: Float): Float {
         var x = clamp01(v)
-        // Shadow lift via smooth quadratic toe boost (peaks around x = 0.15, fades out by 0.65)
-        if (shadowLift > 0f) {
-            val toe = (1f - x) * (1f - x) * (1f - x)
-            x += shadowLift * 0.55f * x.pow(0.55f) * toe
+        // Shadow lift only lifts real detail (fades smoothly to 0 at black point x=0)
+        if (shadowLift > 0f && x > 0.01f && x < 0.55f) {
+            val toe = (1f - x / 0.55f)
+            x += shadowLift * 0.34f * x * toe * toe
         }
-        // Filmic highlight roll-off (soft shoulder compression above 0.60)
-        if (highlightRolloff > 0f && x > 0.58f) {
-            val t = (x - 0.58f) / 0.42f
-            val compressed = t / (1f + highlightRolloff * 1.35f * t)
-            x = 0.58f + 0.42f * compressed * (1f + highlightRolloff * 0.30f).coerceAtMost(1.06f)
+        // Filmic highlight roll-off (smooth shoulder compression above 0.65)
+        if (highlightRolloff > 0f && x > 0.65f) {
+            val t = (x - 0.65f) / 0.35f
+            val compressed = t / (1f + highlightRolloff * 0.95f * t)
+            x = 0.65f + 0.35f * compressed
         }
-        // Mild midtone contrast S-curve around 0.5
+        // Subtle S-curve contrast around mid-gray (preserves black & white anchors cleanly)
+        val c = contrast.coerceIn(0.85f, 1.38f)
         val centered = x - 0.5f
-        x = 0.5f + centered * contrast
-        // Soft clip knee at extremes
-        return clamp01(x)
+        val sCurve = x + centered * (c - 1f) * (1f - 4f * centered * centered).coerceAtLeast(0f)
+        return clamp01(sCurve)
     }
 
     /**
      * Applies full Photographic Style transform to a single normalized RGB pixel.
-     * Mirrors camera_preview.frag so WYSIWYG viewfinder matches saved JPEGs!
+     * Mirrors CameraPreviewView GLSL shader so viewfinder matches saved JPEGs WYSIWYG.
      */
     fun transformPixel(
         rIn: Float,
@@ -79,25 +79,26 @@ object ColorPipelineMath {
         val skinW = skinToneWeight(rIn, gIn, bIn) * skinProtection
         val yIn = luma(rIn, gIn, bIn)
 
-        // Luminance-mapped tone curve preserves hue ratios better than per-channel curves
+        // Luminance-mapped tone curve preserves true hue ratios
         val yMapped = applyToneCurve(yIn, params.shadowLift, params.highlightRolloff, params.contrast)
-        val scale = if (yIn > 1e-4f) (yMapped / yIn).coerceIn(0.35f, 2.8f) else 1f
+        val scale = if (yIn > 1e-4f) (yMapped / yIn).coerceIn(0.50f, 2.0f) else 1f
         var r = clamp01(rIn * scale)
         var g = clamp01(gIn * scale)
         var b = clamp01(bIn * scale)
 
-        // Gentle warmth tint (reduced inside skin tones so faces stay natural)
-        val warmthEff = params.warmth * (1f - skinW * 0.45f)
-        r = clamp01(r + warmthEff * 0.22f * (1f - r * 0.4f))
-        g = clamp01(g + warmthEff * 0.05f * (1f - g * 0.4f))
-        b = clamp01(b - warmthEff * 0.24f * (1f - b * 0.3f))
+        // Midtone-bell warmth tint: keeps pure shadows neutral and white skies clean
+        val midMask = (4f * yMapped * (1f - yMapped)).coerceIn(0f, 1f)
+        val warmthEff = params.warmth * midMask * (1f - skinW * 0.50f)
+        r = clamp01(r + warmthEff * 0.16f)
+        g = clamp01(g + warmthEff * 0.03f)
+        b = clamp01(b - warmthEff * 0.18f)
 
-        // Smart vibrance boosts low-saturation colors more than already saturated ones / skin
+        // Smart vibrance boosts muted tones without oversaturating skin
         val maxC = max(r, max(g, b))
         val minC = min(r, min(g, b))
         val curSat = if (maxC > 1e-4f) (maxC - minC) / maxC else 0f
         val vibranceBoost = params.vibrance * (1f - curSat) * (1f - skinW * 0.65f)
-        val satFactor = (params.saturation + vibranceBoost).coerceIn(0.7f, 1.45f)
+        val satFactor = (params.saturation + vibranceBoost).coerceIn(0.75f, 1.38f)
 
         val yOut = luma(r, g, b)
         r = clamp01(yOut + (r - yOut) * satFactor)

@@ -16,9 +16,9 @@ import javax.microedition.khronos.opengles.GL10
 
 /**
  * Zero-lag OpenGL ES 3.0 camera viewfinder renderer.
- * Runs at display refresh rate (up to 120/165Hz on Motorola Signature 5G Extreme AMOLED)
- * applying the exact Photographic Style tone curve, warmth, vibrance, skin protection,
- * and subtle Portrait Mode edge-bokeh preview in real time!
+ * - Clip-space horizontal mirroring (works cleanly on 90°/270° rotated front sensors)
+ * - Exact center-crop aspect scaling so 4:3, 16:9, and 1:1 never stretch
+ * - Real-time Photographic Style shader matching saved JPEGs WYSIWYG
  */
 class CameraPreviewView(
     context: Context,
@@ -54,6 +54,14 @@ class CameraPreviewView(
         requestRender()
     }
 
+    fun updateStreamAspect(widthPortrait: Int, heightPortrait: Int) {
+        if (widthPortrait > 0 && heightPortrait > 0) {
+            renderer.setStreamPortraitAspect(widthPortrait.toFloat() / heightPortrait.toFloat())
+            renderer.setBufferSize(heightPortrait, widthPortrait) // landscape buffer size
+            requestRender()
+        }
+    }
+
     fun releaseSurface() {
         queueEvent { renderer.release() }
     }
@@ -65,17 +73,18 @@ class CameraPreviewView(
         @Volatile var styleParams: StyleShaderParams = StyleShaderParams(
             contrast = 1.04f,
             saturation = 1.02f,
-            warmth = 0.045f,
-            shadowLift = 0.14f,
-            highlightRolloff = 0.24f,
+            warmth = 0.015f,
+            shadowLift = 0.05f,
+            highlightRolloff = 0.18f,
             vibrance = 0.10f
         )
-        @Volatile var skinProtection: Float = 0.85f
+        @Volatile var skinProtection: Float = 0.88f
         @Volatile var portraitEnabled: Boolean = false
         @Volatile var portraitFStop: Float = 2.8f
         @Volatile var focusX: Float = 0.5f
         @Volatile var focusY: Float = 0.45f
         @Volatile var mirrorHorizontal: Boolean = false
+        @Volatile private var streamPortraitAspect: Float = 3f / 4f
 
         private var programId = 0
         private var textureId = 0
@@ -103,13 +112,13 @@ class CameraPreviewView(
         private var uFocusPointLoc = -1
         private var uTexelSizeLoc = -1
         private var uMirrorLoc = -1
+        private var uScaleLoc = -1
 
         private val quadVertices: FloatBuffer = ByteBuffer
             .allocateDirect(4 * 4 * 4)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
             .apply {
-                // x, y, u, v (triangle strip)
                 put(
                     floatArrayOf(
                         -1f, -1f, 0f, 0f,
@@ -123,6 +132,7 @@ class CameraPreviewView(
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             GLES30.glClearColor(0f, 0f, 0f, 1f)
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
             programId = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
             uTexMatrixLoc = GLES30.glGetUniformLocation(programId, "uTexMatrix")
             uTextureLoc = GLES30.glGetUniformLocation(programId, "uTexture")
@@ -137,6 +147,7 @@ class CameraPreviewView(
             uFocusPointLoc = GLES30.glGetUniformLocation(programId, "uFocusPoint")
             uTexelSizeLoc = GLES30.glGetUniformLocation(programId, "uTexelSize")
             uMirrorLoc = GLES30.glGetUniformLocation(programId, "uMirror")
+            uScaleLoc = GLES30.glGetUniformLocation(programId, "uScale")
 
             val texIds = IntArray(1)
             GLES30.glGenTextures(1, texIds, 0)
@@ -166,6 +177,10 @@ class CameraPreviewView(
             surfaceTexture?.setDefaultBufferSize(width, height)
         }
 
+        fun setStreamPortraitAspect(aspect: Float) {
+            streamPortraitAspect = aspect.coerceIn(0.4f, 1.8f)
+        }
+
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
             viewWidth = width.coerceAtLeast(1)
             viewHeight = height.coerceAtLeast(1)
@@ -192,6 +207,20 @@ class CameraPreviewView(
             GLES30.glUniform1i(uTextureLoc, 0)
             GLES30.glUniformMatrix4fv(uTexMatrixLoc, 1, false, stMatrix, 0)
 
+            // Center-crop scale in clip space so the camera feed never stretches across 4:3, 16:9, or 1:1
+            val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
+            val scaleX: Float
+            val scaleY: Float
+            if (streamPortraitAspect > viewAspect) {
+                scaleX = streamPortraitAspect / viewAspect
+                scaleY = 1f
+            } else {
+                scaleX = 1f
+                scaleY = viewAspect / streamPortraitAspect
+            }
+            GLES30.glUniform2f(uScaleLoc, scaleX, scaleY)
+            GLES30.glUniform1f(uMirrorLoc, if (mirrorHorizontal) 1f else 0f)
+
             val p = styleParams
             GLES30.glUniform1f(uContrastLoc, p.contrast)
             GLES30.glUniform1f(uSaturationLoc, p.saturation)
@@ -204,7 +233,6 @@ class CameraPreviewView(
             GLES30.glUniform1f(uPortraitStrengthLoc, pStrength)
             GLES30.glUniform2f(uFocusPointLoc, focusX, 1f - focusY)
             GLES30.glUniform2f(uTexelSizeLoc, 1f / viewWidth.toFloat(), 1f / viewHeight.toFloat())
-            GLES30.glUniform1f(uMirrorLoc, if (mirrorHorizontal) 1f else 0f)
 
             quadVertices.position(0)
             GLES30.glEnableVertexAttribArray(0)
@@ -217,7 +245,6 @@ class CameraPreviewView(
             GLES30.glDisableVertexAttribArray(0)
             GLES30.glDisableVertexAttribArray(1)
 
-            // Periodically sample low-res luminance for Pro live histogram without stalling GPU
             frameCounter++
             if (onFrameHistogramSample != null && frameCounter % 12 == 0) {
                 sampleHistogram()
@@ -288,21 +315,23 @@ class CameraPreviewView(
     }
 
     companion object {
+        // Flipping gl_Position.x mirrors horizontally in screen space AFTER sensor rotation.
         private const val VERTEX_SHADER = """#version 300 es
 layout(location = 0) in vec4 aPosition;
 layout(location = 1) in vec2 aTexCoord;
 uniform mat4 uTexMatrix;
 uniform float uMirror;
+uniform vec2 uScale;
 out vec2 vTexCoord;
 out vec2 vScreenUv;
 void main() {
-    gl_Position = aPosition;
-    vec2 uv = aTexCoord;
+    float x = aPosition.x * uScale.x;
     if (uMirror > 0.5) {
-        uv.x = 1.0 - uv.x;
+        x = -x;
     }
+    gl_Position = vec4(x, aPosition.y * uScale.y, aPosition.z, 1.0);
     vScreenUv = aTexCoord;
-    vTexCoord = (uTexMatrix * vec4(uv, 0.0, 1.0)).xy;
+    vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
 }
 """
 
@@ -342,28 +371,29 @@ float calcSkinWeight(vec3 c) {
 
 float applyToneCurve(float v) {
     float x = clamp(v, 0.0, 1.0);
-    if (uShadowLift > 0.0) {
-        float toe = pow(1.0 - x, 3.0);
-        x += uShadowLift * 0.55 * pow(max(x, 0.0001), 0.55) * toe;
+    if (uShadowLift > 0.0 && x > 0.01 && x < 0.55) {
+        float toe = 1.0 - x / 0.55;
+        x += uShadowLift * 0.34 * x * toe * toe;
     }
-    if (uHighlightRolloff > 0.0 && x > 0.58) {
-        float t = (x - 0.58) / 0.42;
-        float compressed = t / (1.0 + uHighlightRolloff * 1.35 * t);
-        x = 0.58 + 0.42 * compressed * min(1.06, 1.0 + uHighlightRolloff * 0.30);
+    if (uHighlightRolloff > 0.0 && x > 0.65) {
+        float t = (x - 0.65) / 0.35;
+        float compressed = t / (1.0 + uHighlightRolloff * 0.95 * t);
+        x = 0.65 + 0.35 * compressed;
     }
-    x = 0.5 + (x - 0.5) * uContrast;
-    return clamp(x, 0.0, 1.0);
+    float c = clamp(uContrast, 0.85, 1.38);
+    float centered = x - 0.5;
+    float sCurve = x + centered * (c - 1.0) * max(0.0, 1.0 - 4.0 * centered * centered);
+    return clamp(sCurve, 0.0, 1.0);
 }
 
 void main() {
     vec3 col = texture(uTexture, vTexCoord).rgb;
 
-    // Live Portrait optical edge bokeh preview
     if (uPortraitStrength > 0.05) {
         float dist = length((vScreenUv - uFocusPoint) * vec2(1.0, 1.15));
         float blurMask = smoothstep(0.24, 0.58, dist) * uPortraitStrength;
         if (blurMask > 0.01) {
-            vec2 off = uTexelSize * (5.5 * blurMask);
+            vec2 off = uTexelSize * (5.0 * blurMask);
             vec3 acc = col * 0.20;
             acc += texture(uTexture, vTexCoord + vec2(off.x, 0.0)).rgb * 0.12;
             acc += texture(uTexture, vTexCoord - vec2(off.x, 0.0)).rgb * 0.12;
@@ -373,26 +403,27 @@ void main() {
             acc += texture(uTexture, vTexCoord - off * 0.72).rgb * 0.08;
             acc += texture(uTexture, vTexCoord + vec2(off.x, -off.y) * 0.72).rgb * 0.08;
             acc += texture(uTexture, vTexCoord + vec2(-off.x, off.y) * 0.72).rgb * 0.08;
-            col = mix(col, acc, blurMask * 0.92);
+            col = mix(col, acc, blurMask * 0.90);
         }
     }
 
     float skinW = calcSkinWeight(col) * uSkinProtection;
     float yIn = calcLuma(col);
     float yMapped = applyToneCurve(yIn);
-    float scale = yIn > 0.0001 ? clamp(yMapped / yIn, 0.35, 2.8) : 1.0;
+    float scale = yIn > 0.0001 ? clamp(yMapped / yIn, 0.50, 2.0) : 1.0;
     vec3 mapped = clamp(col * scale, 0.0, 1.0);
 
-    float warmthEff = uWarmth * (1.0 - skinW * 0.45);
-    mapped.r = clamp(mapped.r + warmthEff * 0.22 * (1.0 - mapped.r * 0.4), 0.0, 1.0);
-    mapped.g = clamp(mapped.g + warmthEff * 0.05 * (1.0 - mapped.g * 0.4), 0.0, 1.0);
-    mapped.b = clamp(mapped.b - warmthEff * 0.24 * (1.0 - mapped.b * 0.3), 0.0, 1.0);
+    float midMask = clamp(4.0 * yMapped * (1.0 - yMapped), 0.0, 1.0);
+    float warmthEff = uWarmth * midMask * (1.0 - skinW * 0.50);
+    mapped.r = clamp(mapped.r + warmthEff * 0.16, 0.0, 1.0);
+    mapped.g = clamp(mapped.g + warmthEff * 0.03, 0.0, 1.0);
+    mapped.b = clamp(mapped.b - warmthEff * 0.18, 0.0, 1.0);
 
     float maxC = max(mapped.r, max(mapped.g, mapped.b));
     float minC = min(mapped.r, min(mapped.g, mapped.b));
     float curSat = maxC > 0.0001 ? (maxC - minC) / maxC : 0.0;
     float vibBoost = uVibrance * (1.0 - curSat) * (1.0 - skinW * 0.65);
-    float satFactor = clamp(uSaturation + vibBoost, 0.7, 1.45);
+    float satFactor = clamp(uSaturation + vibBoost, 0.75, 1.38);
 
     float yOut = calcLuma(mapped);
     mapped = clamp(mix(vec3(yOut), mapped, satFactor), 0.0, 1.0);

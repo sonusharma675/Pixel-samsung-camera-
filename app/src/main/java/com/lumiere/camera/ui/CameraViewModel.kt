@@ -11,12 +11,16 @@ import com.lumiere.camera.camera.device.AspectRatioOption
 import com.lumiere.camera.camera.device.CameraCapabilityProbe
 import com.lumiere.camera.camera.device.CameraLensSpec
 import com.lumiere.camera.camera.device.CameraMode
+import com.lumiere.camera.camera.device.CameraPreferences
+import com.lumiere.camera.camera.device.CameraSettings
 import com.lumiere.camera.camera.device.CapturedMedia
 import com.lumiere.camera.camera.device.DeviceDiagnostics
 import com.lumiere.camera.camera.device.DeviceProfile
 import com.lumiere.camera.camera.device.FlashMode
+import com.lumiere.camera.camera.device.JpegQualityOption
 import com.lumiere.camera.camera.device.LensRole
 import com.lumiere.camera.camera.device.ManualSettings
+import com.lumiere.camera.camera.device.SharpnessProfile
 import com.lumiere.camera.camera.device.TimerOption
 import com.lumiere.camera.camera.device.VideoQuality
 import com.lumiere.camera.camera.device.WhiteBalancePreset
@@ -42,12 +46,11 @@ data class CameraUiState(
     val activeLens: CameraLensSpec? = null,
     val isFrontCamera: Boolean = false,
     val zoomRatio: Float = 1.0f,
-    val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
+    val settings: CameraSettings = CameraSettings(),
+    val streamWidthPortrait: Int = 1080,
+    val streamHeightPortrait: Int = 1440,
     val flashMode: FlashMode = FlashMode.OFF,
-    val timerOption: TimerOption = TimerOption.OFF,
     val timerCountdown: Int = 0,
-    val showGrid: Boolean = true,
-    val showLevel: Boolean = true,
     val rollDegrees: Float = 0f,
     val isLevel: Boolean = false,
     val styleConfig: PhotographicStyleConfig = PhotographicStyleConfig(),
@@ -75,6 +78,7 @@ data class CameraUiState(
     val shutterFlashTick: Long = 0L,
     val showDrawer: Boolean = false,
     val showStylesSheet: Boolean = false,
+    val showSettingsSheet: Boolean = false,
     val showDeviceSheet: Boolean = false,
     val showGalleryViewer: Boolean = false,
     val galleryItems: List<CapturedMedia> = emptyList(),
@@ -83,6 +87,10 @@ data class CameraUiState(
     val diagnostics: DeviceDiagnostics? = null,
     val deviceProfile: DeviceProfile = DeviceProfile.GENERIC
 ) {
+    val aspectRatio: AspectRatioOption get() = settings.aspectRatio
+    val timerOption: TimerOption get() = settings.timerOption
+    val showGrid: Boolean get() = settings.showGrid
+    val showLevel: Boolean get() = settings.showLevel
     val isNightSuggested: Boolean get() = avgLuma255 < 55f
     val nightFrameEstimate: Int
         get() = ColorPipelineMath.recommendedNightFrames(avgLuma255, deviceProfile.defaultNightFrames)
@@ -97,10 +105,16 @@ data class CameraUiState(
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val probe = CameraCapabilityProbe(application)
+    private val preferences = CameraPreferences(application)
     val mediaSaver = MediaSaver(application)
     private val deviceProfile = probe.deviceProfile
 
-    private val _uiState = MutableStateFlow(CameraUiState(deviceProfile = deviceProfile))
+    private val _uiState = MutableStateFlow(
+        CameraUiState(
+            settings = preferences.load(),
+            deviceProfile = deviceProfile
+        )
+    )
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
     private val cameraEngine = CameraEngine(
@@ -170,6 +184,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
+            override fun onStreamAspectChanged(widthPortrait: Int, heightPortrait: Int) {
+                _uiState.update {
+                    it.copy(
+                        streamWidthPortrait = widthPortrait,
+                        streamHeightPortrait = heightPortrait
+                    )
+                }
+            }
+
             override fun onError(message: String) {
                 _uiState.update { it.copy(activeError = message) }
             }
@@ -203,6 +226,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 diagnostics = result.diagnostics
             )
         }
+        cameraEngine.updateCameraSettings(_uiState.value.settings)
         cameraEngine.updateVideoQuality(defaultVideo, _uiState.value.hdr10BitEnabled)
         refreshGallery()
     }
@@ -335,15 +359,36 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraEngine.updateFlashMode(next)
     }
 
+    private fun updateSettings(transform: (CameraSettings) -> CameraSettings) {
+        val next = transform(_uiState.value.settings)
+        preferences.save(next)
+        _uiState.update { it.copy(settings = next) }
+        cameraEngine.updateCameraSettings(next)
+    }
+
     fun cycleAspectRatio() {
         val next = when (_uiState.value.aspectRatio) {
             AspectRatioOption.RATIO_4_3 -> AspectRatioOption.RATIO_16_9
             AspectRatioOption.RATIO_16_9 -> AspectRatioOption.RATIO_1_1
             AspectRatioOption.RATIO_1_1 -> AspectRatioOption.RATIO_4_3
         }
-        _uiState.update { it.copy(aspectRatio = next) }
-        reopenCurrentCamera()
+        setAspectRatio(next)
     }
+
+    fun setAspectRatio(ratio: AspectRatioOption) {
+        updateSettings { it.copy(aspectRatio = ratio) }
+    }
+
+    fun setMirrorFrontCamera(mirror: Boolean) = updateSettings { it.copy(mirrorFrontCamera = mirror) }
+    fun setSmartHdrEnabled(enabled: Boolean) = updateSettings { it.copy(smartHdrEnabled = enabled) }
+    fun setHighDetailCapture(enabled: Boolean) = updateSettings { it.copy(highDetailCapture = enabled) }
+    fun setJpegQuality(quality: JpegQualityOption) = updateSettings { it.copy(jpegQuality = quality) }
+    fun setSharpnessProfile(profile: SharpnessProfile) = updateSettings { it.copy(sharpnessProfile = profile) }
+    fun setVideoStabilization(enabled: Boolean) = updateSettings { it.copy(videoStabilizationEnabled = enabled) }
+    fun setTimerOption(option: TimerOption) = updateSettings { it.copy(timerOption = option) }
+    fun setGridEnabled(enabled: Boolean) = updateSettings { it.copy(showGrid = enabled) }
+    fun setLevelEnabled(enabled: Boolean) = updateSettings { it.copy(showLevel = enabled) }
+    fun resetAllSettings() = updateSettings { CameraSettings() }
 
     fun cycleTimer() {
         val next = when (_uiState.value.timerOption) {
@@ -351,16 +396,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             TimerOption.THREE -> TimerOption.TEN
             TimerOption.TEN -> TimerOption.OFF
         }
-        _uiState.update { it.copy(timerOption = next) }
+        setTimerOption(next)
     }
 
-    fun toggleGrid() = _uiState.update { it.copy(showGrid = !it.showGrid) }
-    fun toggleLevel() = _uiState.update { it.copy(showLevel = !it.showLevel) }
-    fun toggleDrawer() = _uiState.update { it.copy(showDrawer = !it.showDrawer, showStylesSheet = false) }
-    fun toggleStylesSheet() = _uiState.update { it.copy(showStylesSheet = !it.showStylesSheet, showDrawer = false) }
-    fun setDeviceSheetVisible(visible: Boolean) = _uiState.update { it.copy(showDeviceSheet = visible) }
+    fun toggleGrid() = setGridEnabled(!_uiState.value.showGrid)
+    fun toggleLevel() = setLevelEnabled(!_uiState.value.showLevel)
+    fun toggleDrawer() = _uiState.update { it.copy(showDrawer = !it.showDrawer, showStylesSheet = false, showSettingsSheet = false) }
+    fun toggleStylesSheet() = _uiState.update { it.copy(showStylesSheet = !it.showStylesSheet, showDrawer = false, showSettingsSheet = false) }
+    fun setSettingsSheetVisible(visible: Boolean) = _uiState.update { it.copy(showSettingsSheet = visible, showDrawer = false, showStylesSheet = false) }
+    fun setDeviceSheetVisible(visible: Boolean) = _uiState.update { it.copy(showDeviceSheet = visible, showSettingsSheet = false) }
     fun setGalleryVisible(visible: Boolean) = _uiState.update { it.copy(showGalleryViewer = visible) }
     fun dismissError() = _uiState.update { it.copy(activeError = null) }
+
+    fun setVideoQuality(quality: VideoQuality) {
+        _uiState.update { it.copy(videoQuality = quality) }
+        cameraEngine.updateVideoQuality(quality, _uiState.value.hdr10BitEnabled)
+    }
+
+    fun setHdr10BitVideo(enabled: Boolean) {
+        val lens = _uiState.value.activeLens ?: return
+        if (!lens.supportsHdr10BitVideo) return
+        _uiState.update { it.copy(hdr10BitEnabled = enabled) }
+        cameraEngine.updateVideoQuality(_uiState.value.videoQuality, enabled)
+    }
 
     fun selectStylePreset(preset: PhotographicStylePreset) {
         val next = _uiState.value.styleConfig.copy(preset = preset)

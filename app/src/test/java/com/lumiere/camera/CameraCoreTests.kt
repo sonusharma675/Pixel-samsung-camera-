@@ -44,12 +44,15 @@ class CameraCoreTests {
 
     @Test
     fun smartHdrToneCurveLiftsShadowsAndRollsOffHighlights() {
-        val shadowIn = 0.12f
-        val shadowOut = ColorPipelineMath.applyToneCurve(shadowIn, shadowLift = 0.22f, highlightRolloff = 0.24f, contrast = 1.0f)
-        assertTrue("Expected shadow lift ($shadowOut > $shadowIn)", shadowOut > shadowIn)
+        val blackOut = ColorPipelineMath.applyToneCurve(0.0f, shadowLift = 0.22f, highlightRolloff = 0.24f, contrast = 1.08f)
+        assertEquals("Pure black must stay anchored cleanly at 0", 0.0f, blackOut, 0.002f)
 
-        val hiIn = 0.96f
-        val hiOut = ColorPipelineMath.applyToneCurve(hiIn, shadowLift = 0.1f, highlightRolloff = 0.30f, contrast = 1.0f)
+        val shadowIn = 0.14f
+        val shadowOut = ColorPipelineMath.applyToneCurve(shadowIn, shadowLift = 0.22f, highlightRolloff = 0.24f, contrast = 1.0f)
+        assertTrue("Expected gentle shadow lift ($shadowOut > $shadowIn)", shadowOut > shadowIn)
+
+        val hiIn = 0.90f
+        val hiOut = ColorPipelineMath.applyToneCurve(hiIn, shadowLift = 0.08f, highlightRolloff = 0.30f, contrast = 1.0f)
         assertTrue("Expected soft highlight roll-off ($hiOut < $hiIn)", hiOut < hiIn)
     }
 
@@ -64,9 +67,9 @@ class CameraCoreTests {
     @Test
     fun photographicStyleTransformStaysNormalized() {
         val cfg = PhotographicStyleConfig(preset = PhotographicStylePreset.WARM, tone = 45, warmth = 65)
-        val params = cfg.resolvedParams(deviceWarmthBias = 0.045f, deviceShadowLift = 0.14f, deviceHighlightRolloff = 0.24f)
+        val params = cfg.resolvedParams(deviceWarmthBias = 0.015f, deviceShadowLift = 0.05f, deviceHighlightRolloff = 0.18f)
         assertTrue(cfg.isCustomized)
-        val (r, g, b) = ColorPipelineMath.transformPixel(0.55f, 0.48f, 0.42f, params, skinProtection = 0.85f)
+        val (r, g, b) = ColorPipelineMath.transformPixel(0.55f, 0.48f, 0.42f, params, skinProtection = 0.88f)
         assertTrue(r in 0f..1f && g in 0f..1f && b in 0f..1f)
         assertTrue("Warm style should preserve R >= B on warm-neutral tones", r >= b)
         assertFalse(PhotographicStyleConfig().isCustomized)

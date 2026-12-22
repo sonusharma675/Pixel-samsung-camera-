@@ -80,14 +80,15 @@ object ImageProcessor {
     suspend fun fuseSmartHdrFrames(
         frames: List<Bitmap>,
         params: StyleShaderParams,
-        skinProtection: Float = 0.85f
+        skinProtection: Float = 0.88f,
+        sharpenStrength: Float = 0.24f
     ): Bitmap = coroutineScope {
         require(frames.isNotEmpty()) { "At least one frame is required for HDR fusion" }
+        val ref = frames[frames.size / 2]
         if (frames.size == 1) {
-            return@coroutineScope applyPhotographicStyle(frames[0], params, skinProtection, sharpenStrength = 0.20f)
+            return@coroutineScope applyPhotographicStyle(ref, params, skinProtection, sharpenStrength)
         }
 
-        val ref = frames[frames.size / 2]
         val w = ref.width
         val h = ref.height
         val size = w * h
@@ -95,12 +96,23 @@ object ImageProcessor {
         val refPixels = IntArray(size)
         ref.getPixels(refPixels, 0, w, 0, 0, w, h)
 
-        val frameData = frames.map { bmp ->
+        val validFrameData = mutableListOf<Pair<IntArray, Pair<Int, Int>>>()
+        validFrameData.add(Pair(refPixels, Pair(0, 0)))
+
+        for (bmp in frames) {
+            if (bmp === ref) continue
             val scaled = if (bmp.width == w && bmp.height == h) bmp else Bitmap.createScaledBitmap(bmp, w, h, true)
             val px = IntArray(size)
             scaled.getPixels(px, 0, w, 0, 0, w, h)
-            val shift = if (bmp === ref) Pair(0, 0) else estimateTranslationShift(refPixels, px, w, h, maxShift = 20)
-            Pair(px, shift)
+            val alignment = estimateTranslationShift(refPixels, px, w, h, maxShift = 24)
+            // Keep only crisply aligned frames; skip frames with severe handheld shake/motion blur
+            if (alignment.meanErrorPerChannel < 46f) {
+                validFrameData.add(Pair(px, Pair(alignment.dx, alignment.dy)))
+            }
+        }
+
+        if (validFrameData.size == 1) {
+            return@coroutineScope applyPhotographicStyle(ref, params, skinProtection, sharpenStrength)
         }
 
         val fused = IntArray(size)
@@ -119,7 +131,7 @@ object ImageProcessor {
                         var sumB = 0f
                         var sumW = 0f
 
-                        for ((px, shift) in frameData) {
+                        for ((px, shift) in validFrameData) {
                             val sx = (x + shift.first).coerceIn(0, w - 1)
                             val sy = (y + shift.second).coerceIn(0, h - 1)
                             val c = px[sy * w + sx]
@@ -128,7 +140,7 @@ object ImageProcessor {
                             val b = (c and 0xFF) / 255f
                             val lum = ColorPipelineMath.luma(r, g, b)
                             val sat = max(r, max(g, b)) - min(r, min(g, b))
-                            val weight = ColorPipelineMath.exposureWeight(lum, sigma = 0.23f) * (0.85f + sat * 0.35f)
+                            val weight = ColorPipelineMath.exposureWeight(lum, sigma = 0.24f) * (0.88f + sat * 0.30f)
                             sumR += r * weight
                             sumG += g * weight
                             sumB += b * weight
@@ -153,7 +165,9 @@ object ImageProcessor {
             }
         }.awaitAll()
 
-        applySubtleUnsharpMask(fused, w, h, strength = 0.24f)
+        if (sharpenStrength > 0.01f) {
+            applySubtleUnsharpMask(fused, w, h, sharpenStrength)
+        }
         Bitmap.createBitmap(fused, w, h, Bitmap.Config.ARGB_8888)
     }
 
@@ -166,7 +180,8 @@ object ImageProcessor {
     suspend fun fuseNightModeFrames(
         frames: List<Bitmap>,
         params: StyleShaderParams,
-        skinProtection: Float = 0.85f
+        skinProtection: Float = 0.88f,
+        sharpenStrength: Float = 0.28f
     ): Bitmap = coroutineScope {
         require(frames.isNotEmpty()) { "At least one frame is required for Night Mode" }
         val ref = frames[0]
@@ -177,15 +192,20 @@ object ImageProcessor {
         val refPixels = IntArray(size)
         ref.getPixels(refPixels, 0, w, 0, 0, w, h)
 
-        val alignedFrames = frames.mapIndexed { idx, bmp ->
+        val alignedFrames = mutableListOf<Pair<IntArray, Pair<Int, Int>>>()
+        alignedFrames.add(Pair(refPixels, Pair(0, 0)))
+        for (idx in 1 until frames.size) {
+            val bmp = frames[idx]
             val scaled = if (bmp.width == w && bmp.height == h) bmp else Bitmap.createScaledBitmap(bmp, w, h, true)
             val px = IntArray(size)
             scaled.getPixels(px, 0, w, 0, 0, w, h)
-            val shift = if (idx == 0) Pair(0, 0) else estimateTranslationShift(refPixels, px, w, h, maxShift = 28)
-            Pair(px, shift)
+            val alignment = estimateTranslationShift(refPixels, px, w, h, maxShift = 28)
+            if (alignment.meanErrorPerChannel < 40f) {
+                alignedFrames.add(Pair(px, Pair(alignment.dx, alignment.dy)))
+            }
         }
 
-        // Measure average scene luma to adapt shadow gain
+        // Measure average scene luma to adapt shadow gain gently
         var lumaSum = 0.0
         var sampleCount = 0
         val step = max(1, size / 8000)
@@ -197,10 +217,10 @@ object ImageProcessor {
             idx += step
         }
         val avgLuma = if (sampleCount > 0) (lumaSum / sampleCount).toFloat() / 255f else 0.25f
-        val nightLift = ((0.30f - avgLuma) * 1.15f).coerceIn(0.06f, 0.26f)
+        val nightLift = ((0.28f - avgLuma) * 0.85f).coerceIn(0.04f, 0.20f)
         val nightParams = params.copy(
-            shadowLift = (params.shadowLift + nightLift).coerceIn(0.12f, 0.36f),
-            highlightRolloff = (params.highlightRolloff + 0.08f).coerceIn(0.18f, 0.45f)
+            shadowLift = (params.shadowLift + nightLift).coerceIn(0.08f, 0.26f),
+            highlightRolloff = (params.highlightRolloff + 0.08f).coerceIn(0.16f, 0.42f)
         )
 
         val stacked = IntArray(size)
@@ -232,9 +252,9 @@ object ImageProcessor {
                             val g = ((c shr 8) and 0xFF) / 255f
                             val b = (c and 0xFF) / 255f
                             val lum = ColorPipelineMath.luma(r, g, b)
-                            // Ghost rejection: penalize large deviations from reference frame
+                            // Ghost rejection: penalize deviations from reference frame
                             val diff = abs(lum - refLum)
-                            val ghostW = exp(-(diff * diff) / (2f * 0.14f * 0.14f))
+                            val ghostW = exp(-(diff * diff) / (2f * 0.11f * 0.11f))
                             sumR += r * ghostW
                             sumG += g * ghostW
                             sumB += b * ghostW
@@ -255,7 +275,9 @@ object ImageProcessor {
         }.awaitAll()
 
         applyEdgePreservingChromaDenoise(stacked, w, h)
-        applySubtleUnsharpMask(stacked, w, h, strength = 0.28f)
+        if (sharpenStrength > 0.01f) {
+            applySubtleUnsharpMask(stacked, w, h, sharpenStrength)
+        }
         Bitmap.createBitmap(stacked, w, h, Bitmap.Config.ARGB_8888)
     }
 
@@ -425,52 +447,92 @@ object ImageProcessor {
         return result
     }
 
+    private data class AlignmentResult(val dx: Int, val dy: Int, val meanErrorPerChannel: Float)
+
     private fun estimateTranslationShift(
         refPx: IntArray,
         targetPx: IntArray,
         w: Int,
         h: Int,
         maxShift: Int
-    ): Pair<Int, Int> {
-        var bestDx = 0
-        var bestDy = 0
-        var bestSad = Long.MAX_VALUE
+    ): AlignmentResult {
         val xStart = w / 5
         val xEnd = (w * 4) / 5
         val yStart = h / 5
         val yEnd = (h * 4) / 5
-        val stepX = max(4, (xEnd - xStart) / 28)
-        val stepY = max(4, (yEnd - yStart) / 28)
+        val stepX = max(4, (xEnd - xStart) / 30)
+        val stepY = max(4, (yEnd - yStart) / 30)
 
-        // Coarse search (step 4)
+        fun computeSad(dx: Int, dy: Int): Pair<Long, Int> {
+            var sad = 0L
+            var count = 0
+            var y = yStart
+            while (y < yEnd) {
+                val sy = (y + dy).coerceIn(0, h - 1)
+                val rowRef = y * w
+                val rowTgt = sy * w
+                var x = xStart
+                while (x < xEnd) {
+                    val sx = (x + dx).coerceIn(0, w - 1)
+                    val rc = refPx[rowRef + x]
+                    val tc = targetPx[rowTgt + sx]
+                    val rLum = ((rc shr 16) and 0xFF) + ((rc shr 8) and 0xFF) + (rc and 0xFF)
+                    val tLum = ((tc shr 16) and 0xFF) + ((tc shr 8) and 0xFF) + (tc and 0xFF)
+                    sad += abs(rLum - tLum)
+                    count++
+                    x += stepX
+                }
+                y += stepY
+            }
+            return Pair(sad, count.coerceAtLeast(1))
+        }
+
+        // Level 1: Coarse search (step 4)
+        var bestDx = 0
+        var bestDy = 0
+        var bestSad = Long.MAX_VALUE
+        var samples = 1
         for (dy in -maxShift..maxShift step 4) {
             for (dx in -maxShift..maxShift step 4) {
-                var sad = 0L
-                var y = yStart
-                while (y < yEnd) {
-                    val sy = (y + dy).coerceIn(0, h - 1)
-                    val rowRef = y * w
-                    val rowTgt = sy * w
-                    var x = xStart
-                    while (x < xEnd) {
-                        val sx = (x + dx).coerceIn(0, w - 1)
-                        val rc = refPx[rowRef + x]
-                        val tc = targetPx[rowTgt + sx]
-                        val rLum = ((rc shr 16) and 0xFF) + ((rc shr 8) and 0xFF) + (rc and 0xFF)
-                        val tLum = ((tc shr 16) and 0xFF) + ((tc shr 8) and 0xFF) + (tc and 0xFF)
-                        sad += abs(rLum - tLum)
-                        x += stepX
-                    }
-                    y += stepY
-                }
+                val (sad, cnt) = computeSad(dx, dy)
                 if (sad < bestSad) {
                     bestSad = sad
                     bestDx = dx
                     bestDy = dy
+                    samples = cnt
                 }
             }
         }
-        return Pair(bestDx, bestDy)
+        // Level 2: Medium refinement (step 2)
+        val cDx = bestDx
+        val cDy = bestDy
+        for (dy in (cDy - 2)..(cDy + 2) step 2) {
+            for (dx in (cDx - 2)..(cDx + 2) step 2) {
+                val (sad, cnt) = computeSad(dx, dy)
+                if (sad < bestSad) {
+                    bestSad = sad
+                    bestDx = dx
+                    bestDy = dy
+                    samples = cnt
+                }
+            }
+        }
+        // Level 3: Exact 1-pixel refinement
+        val mDx = bestDx
+        val mDy = bestDy
+        for (dy in (mDy - 1)..(mDy + 1)) {
+            for (dx in (mDx - 1)..(mDx + 1)) {
+                val (sad, cnt) = computeSad(dx, dy)
+                if (sad < bestSad) {
+                    bestSad = sad
+                    bestDx = dx
+                    bestDy = dy
+                    samples = cnt
+                }
+            }
+        }
+        val meanErrPerChannel = (bestSad.toFloat() / (samples * 3f))
+        return AlignmentResult(bestDx, bestDy, meanErrPerChannel)
     }
 
     private fun applyEdgePreservingChromaDenoise(pixels: IntArray, w: Int, h: Int) {
@@ -492,7 +554,6 @@ object ImageProcessor {
                 val avgB = ((n1 and 0xFF) + (n2 and 0xFF) + (n3 and 0xFF) + (n4 and 0xFF) + b) / 5
                 val avgLum = (avgR * 3 + avgG * 6 + avgB) / 10
                 if (abs(avgLum - lum) < 18) {
-                    // Replace only chroma while keeping crisp original luminance
                     val delta = lum - avgLum
                     pixels[rowOff + x] = Color.rgb(
                         (avgR + delta).coerceIn(0, 255),
@@ -504,31 +565,41 @@ object ImageProcessor {
         }
     }
 
+    /**
+     * Weighted 3x3 Gaussian luminance-only unsharp mask.
+     * Crisp micro-contrast on eyes/hair/text without purple/green color fringing or noise halos.
+     */
     private fun applySubtleUnsharpMask(pixels: IntArray, w: Int, h: Int, strength: Float) {
         val copy = pixels.copyOf()
         for (y in 1 until h - 1) {
             val rowOff = y * w
+            val rowUp = rowOff - w
+            val rowDn = rowOff + w
             for (x in 1 until w - 1) {
                 val c = copy[rowOff + x]
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
-                val l = copy[rowOff + x - 1]
-                val ri = copy[rowOff + x + 1]
-                val u = copy[rowOff - w + x]
-                val d = copy[rowOff + w + x]
-                val br = (((l shr 16) and 0xFF) + ((ri shr 16) and 0xFF) + ((u shr 16) and 0xFF) + ((d shr 16) and 0xFF)) shr 2
-                val bg = (((l shr 8) and 0xFF) + ((ri shr 8) and 0xFF) + ((u shr 8) and 0xFF) + ((d shr 8) and 0xFF)) shr 2
-                val bb = ((l and 0xFF) + (ri and 0xFF) + (u and 0xFF) + (d and 0xFF)) shr 2
-                val diffR = r - br
-                val diffG = g - bg
-                val diffB = b - bb
-                // Coring threshold suppresses shadow noise sharpening
-                if (abs(diffR) + abs(diffG) + abs(diffB) > 10) {
+                val yC = (r * 54 + g * 183 + b * 19) shr 8
+
+                val yL = (((copy[rowOff + x - 1] shr 16) and 0xFF) * 54 + ((copy[rowOff + x - 1] shr 8) and 0xFF) * 183 + (copy[rowOff + x - 1] and 0xFF) * 19) shr 8
+                val yR = (((copy[rowOff + x + 1] shr 16) and 0xFF) * 54 + ((copy[rowOff + x + 1] shr 8) and 0xFF) * 183 + (copy[rowOff + x + 1] and 0xFF) * 19) shr 8
+                val yU = (((copy[rowUp + x] shr 16) and 0xFF) * 54 + ((copy[rowUp + x] shr 8) and 0xFF) * 183 + (copy[rowUp + x] and 0xFF) * 19) shr 8
+                val yD = (((copy[rowDn + x] shr 16) and 0xFF) * 54 + ((copy[rowDn + x] shr 8) and 0xFF) * 183 + (copy[rowDn + x] and 0xFF) * 19) shr 8
+                val yUL = (((copy[rowUp + x - 1] shr 16) and 0xFF) * 54 + ((copy[rowUp + x - 1] shr 8) and 0xFF) * 183 + (copy[rowUp + x - 1] and 0xFF) * 19) shr 8
+                val yUR = (((copy[rowUp + x + 1] shr 16) and 0xFF) * 54 + ((copy[rowUp + x + 1] shr 8) and 0xFF) * 183 + (copy[rowUp + x + 1] and 0xFF) * 19) shr 8
+                val yDL = (((copy[rowDn + x - 1] shr 16) and 0xFF) * 54 + ((copy[rowDn + x - 1] shr 8) and 0xFF) * 183 + (copy[rowDn + x - 1] and 0xFF) * 19) shr 8
+                val yDR = (((copy[rowDn + x + 1] shr 16) and 0xFF) * 54 + ((copy[rowDn + x + 1] shr 8) and 0xFF) * 183 + (copy[rowDn + x + 1] and 0xFF) * 19) shr 8
+
+                val yBlur = (yC * 4 + (yL + yR + yU + yD) * 2 + (yUL + yUR + yDL + yDR)) shr 4
+                val diff = yC - yBlur
+                // Noise coring gate keeps flat skies & shadows clean
+                if (abs(diff) > 3) {
+                    val delta = (diff * strength).roundToInt().coerceIn(-22, 22)
                     pixels[rowOff + x] = Color.rgb(
-                        (r + diffR * strength).roundToInt().coerceIn(0, 255),
-                        (g + diffG * strength).roundToInt().coerceIn(0, 255),
-                        (b + diffB * strength).roundToInt().coerceIn(0, 255)
+                        (r + delta).coerceIn(0, 255),
+                        (g + delta).coerceIn(0, 255),
+                        (b + delta).coerceIn(0, 255)
                     )
                 }
             }

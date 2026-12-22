@@ -199,3 +199,27 @@ fun ChevronIcon(expanded: Boolean, tint: Color = Color.White, size: Dp = 18.dp) 
         drawPath(path, tint, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
+
+@Composable
+fun SettingsIcon(tint: Color = Color.White, size: Dp = 20.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val c = Offset(this.size.width / 2f, this.size.height / 2f)
+        val innerR = this.size.minDimension * 0.16f
+        val midR = this.size.minDimension * 0.30f
+        val toothIn = this.size.minDimension * 0.32f
+        val toothOut = this.size.minDimension * 0.45f
+        val sw = 1.8.dp.toPx()
+        drawCircle(tint, innerR, c, style = Stroke(sw))
+        drawCircle(tint, midR, c, style = Stroke(sw))
+        for (i in 0 until 8) {
+            val angle = i * (PI / 4.0)
+            drawLine(
+                color = tint,
+                start = Offset(c.x + (cos(angle) * toothIn).toFloat(), c.y + (sin(angle) * toothIn).toFloat()),
+                end = Offset(c.x + (cos(angle) * toothOut).toFloat(), c.y + (sin(angle) * toothOut).toFloat()),
+                strokeWidth = 2.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}

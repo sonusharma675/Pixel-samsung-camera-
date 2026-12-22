@@ -34,6 +34,7 @@ import android.view.Surface
 import com.lumiere.camera.camera.device.AspectRatioOption
 import com.lumiere.camera.camera.device.CameraLensSpec
 import com.lumiere.camera.camera.device.CameraMode
+import com.lumiere.camera.camera.device.CameraSettings
 import com.lumiere.camera.camera.device.CapturedMedia
 import com.lumiere.camera.camera.device.DeviceProfile
 import com.lumiere.camera.camera.device.FlashMode
@@ -57,7 +58,7 @@ import kotlin.math.roundToInt
  * Direct Camera2 engine for Motorola Signature 5G (and Pixel/Samsung/generic Android).
  * Handles:
  * - Physical multi-camera switching (0.5x / 1x / 2x / 3x / 6x / Front 50MP AF)
- * - Smart HDR 3-frame bracketed burst fusion (-2EV, 0EV, +1.5EV)
+ * - Smart HDR true exposure-bracketed burst fusion with sharp-anchor fallback
  * - Adaptive Night Mode multi-frame stacking with progress callback
  * - Portrait Mode face detection + optical bokeh processing
  * - Pro Mode RAW/DNG + JPEG dual capture, manual ISO, shutter, WB, focus
@@ -75,6 +76,7 @@ class CameraEngine(
         fun onExposureMetaUpdated(iso: Int, shutterNs: Long, evRange: Range<Int>, evStep: Float, avgLuma255: Float)
         fun onFacesDetected(facesNormalized: List<RectF>)
         fun onRecordingStateChanged(isRecording: Boolean, isPaused: Boolean)
+        fun onStreamAspectChanged(widthPortrait: Int, heightPortrait: Int)
         fun onError(message: String)
     }
 
@@ -112,6 +114,7 @@ class CameraEngine(
     private var flashMode = FlashMode.OFF
     private var isAeAfLocked = false
     private var manualSettings = ManualSettings()
+    private var cameraSettings = CameraSettings()
     private var activeStyle = PhotographicStyleConfig()
     private var activePortraitFStop = 2.8f
     private var activeVideoQuality = VideoQuality.UHD_4K_60
@@ -133,6 +136,7 @@ class CameraEngine(
     private var pendingDualRaw = false
     private var pendingSingleCapture = false
     private var captureModeSnapshot = CameraMode.PHOTO
+    private var captureAspectSnapshot = AspectRatioOption.RATIO_4_3
 
     fun startThread() {
         if (backgroundThread != null) return
@@ -160,6 +164,18 @@ class CameraEngine(
 
     fun updateStyle(style: PhotographicStyleConfig) {
         activeStyle = style
+    }
+
+    fun updateCameraSettings(settings: CameraSettings) {
+        val resChanged = settings.highDetailCapture != cameraSettings.highDetailCapture ||
+            settings.aspectRatio != cameraSettings.aspectRatio
+        cameraSettings = settings
+        activeAspectRatio = settings.aspectRatio
+        if (resChanged && activeLens != null && previewSurface != null && !isRecording) {
+            createSession()
+        } else {
+            applyRepeatingRequest()
+        }
     }
 
     fun updatePortraitFStop(fStop: Float) {
@@ -319,7 +335,10 @@ class CameraEngine(
         rawReader = null
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
-        val jpegSize = pickBestJpegSize(map, activeAspectRatio)
+        val jpegSize = pickBestJpegSize(map, activeAspectRatio, cameraSettings.highDetailCapture)
+        val previewW = if (activeMode == CameraMode.VIDEO) activeVideoQuality.height else jpegSize.height
+        val previewH = if (activeMode == CameraMode.VIDEO) activeVideoQuality.width else jpegSize.width
+        scope.launch { callbacks.onStreamAspectChanged(previewW, previewH) }
 
         val outputConfigs = mutableListOf<OutputConfiguration>()
         val targetSurfaces = mutableListOf<Surface>()
@@ -455,11 +474,15 @@ class CameraEngine(
 
         // OIS + EIS
         if (lens.hasOis) {
-            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (!isRecordingMode || cameraSettings.videoStabilizationEnabled) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
         }
         builder.set(
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-            if (isRecordingMode) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            if (isRecordingMode && cameraSettings.videoStabilizationEnabled) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
             else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
         )
 
@@ -622,6 +645,22 @@ class CameraEngine(
         }
     }
 
+    private fun applyStillIspQuality(builder: CaptureRequest.Builder) {
+        builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+        builder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
+        builder.set(CaptureRequest.SHADING_MODE, CameraMetadata.SHADING_MODE_HIGH_QUALITY)
+        builder.set(CaptureRequest.HOT_PIXEL_MODE, CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY)
+        builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val dcModes = characteristics?.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES) ?: IntArray(0)
+            if (dcModes.contains(CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)) {
+                builder.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)
+            }
+        }
+        builder.set(CaptureRequest.JPEG_QUALITY, cameraSettings.jpegQuality.quality.toByte())
+    }
+
     fun capturePhoto() {
         backgroundHandler?.post {
             val camera = cameraDevice ?: return@post
@@ -630,6 +669,7 @@ class CameraEngine(
             val lens = activeLens ?: return@post
 
             captureModeSnapshot = activeMode
+            captureAspectSnapshot = activeAspectRatio
             burstFrames.clear()
             pendingDualRaw = (activeMode == CameraMode.PRO && manualSettings.captureRaw && rawReader != null)
 
@@ -650,9 +690,7 @@ class CameraEngine(
                             addTarget(jReader.surface)
                             configureCommonControls(this, lens, isRecordingMode = false)
                             set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentEvIndex)
-                            set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-                            set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
-                            set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                            applyStillIspQuality(this)
                             set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
                         }.build()
                     }
@@ -661,28 +699,60 @@ class CameraEngine(
                 }
 
                 CameraMode.PHOTO -> {
-                    // Smart HDR 3-frame bracket (-2 EV, 0 EV, +1.5 EV)
-                    val evOffsets = listOf(
-                        (currentEvIndex - (2f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper),
-                        currentEvIndex,
-                        (currentEvIndex + (1.5f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper)
-                    )
-                    expectedBurstCount = evOffsets.size
+                    if (!cameraSettings.smartHdrEnabled) {
+                        expectedBurstCount = 1
+                        pendingSingleCapture = true
+                        val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(jReader.surface)
+                            configureCommonControls(this, lens, isRecordingMode = false)
+                            applyStillIspQuality(this)
+                            set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
+                        }
+                        runCatching { session.capture(req.build(), stillCaptureCallback, backgroundHandler) }
+                            .onFailure { callbacks.onError("Capture failed: ${it.message}") }
+                        return@post
+                    }
+
+                    // True per-frame exposure bracketing using locked ISO + exact SENSOR_EXPOSURE_TIME
+                    // avoids Snapdragon AE convergence lag that caused blurred/identical HDR frames.
+                    val canExactBracket = lens.supportsManualSensor && flashMode == FlashMode.OFF && latestExposureNs > 0L
+                    expectedBurstCount = 3
                     burstLabel = "Smart HDR"
                     burstIsNight = false
                     pendingSingleCapture = false
-                    scope.launch { callbacks.onCaptureProgress(0, evOffsets.size, burstLabel) }
+                    scope.launch { callbacks.onCaptureProgress(0, 3, burstLabel) }
 
-                    val requests = evOffsets.map { ev ->
-                        camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                            addTarget(jReader.surface)
-                            configureCommonControls(this, lens, isRecordingMode = false)
-                            set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
-                            set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-                            set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
-                            set(CaptureRequest.JPEG_QUALITY, 96.toByte())
-                            set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
-                        }.build()
+                    val requests = if (canExactBracket) {
+                        val baseExp = latestExposureNs.coerceIn(125_000L, 66_000_000L)
+                        val lockedIso = latestIso.coerceIn(lens.isoMin, lens.isoMax)
+                        val mults = listOf(0.42, 1.0, 2.0)
+                        mults.map { m ->
+                            val targetExp = (baseExp * m).toLong().coerceIn(lens.exposureMinNs, lens.exposureMaxNs.coerceAtMost(80_000_000L))
+                            camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                addTarget(jReader.surface)
+                                configureCommonControls(this, lens, isRecordingMode = false)
+                                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                                set(CaptureRequest.SENSOR_SENSITIVITY, lockedIso)
+                                set(CaptureRequest.SENSOR_EXPOSURE_TIME, targetExp)
+                                applyStillIspQuality(this)
+                                set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
+                            }.build()
+                        }
+                    } else {
+                        val evOffsets = listOf(
+                            (currentEvIndex - (1.5f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper),
+                            currentEvIndex,
+                            (currentEvIndex + (1.0f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper)
+                        )
+                        evOffsets.map { ev ->
+                            camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                addTarget(jReader.surface)
+                                configureCommonControls(this, lens, isRecordingMode = false)
+                                set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
+                                applyStillIspQuality(this)
+                                set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
+                            }.build()
+                        }
                     }
                     runCatching { session.captureBurst(requests, stillCaptureCallback, backgroundHandler) }
                         .onFailure { callbacks.onError("Capture failed: ${it.message}") }
@@ -695,9 +765,7 @@ class CameraEngine(
                         addTarget(jReader.surface)
                         if (pendingDualRaw) rawReader?.surface?.let { addTarget(it) }
                         configureCommonControls(this, lens, isRecordingMode = false)
-                        set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-                        set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
-                        set(CaptureRequest.JPEG_QUALITY, 97.toByte())
+                        applyStillIspQuality(this)
                         set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
                     }
                     runCatching { session.capture(req.build(), stillCaptureCallback, backgroundHandler) }
@@ -737,12 +805,22 @@ class CameraEngine(
         buffer.get(bytes)
         image.close()
 
-        val decoded = mediaSaver.decodeAndRotateJpegBytes(bytes, 0) ?: return
+        val shouldMirror = lens.isFront && cameraSettings.mirrorFrontCamera
+        val targetAspectWtoH = captureAspectSnapshot.widthRatio.toFloat() / captureAspectSnapshot.heightRatio.toFloat()
+        val decoded = mediaSaver.decodeAndRotateJpegBytes(
+            bytes = bytes,
+            orientationDegrees = 0,
+            mirrorHorizontal = shouldMirror,
+            targetAspectWidthToHeight = targetAspectWtoH
+        ) ?: return
+
         val styleParams = activeStyle.resolvedParams(
             deviceWarmthBias = deviceProfile.defaultWarmthBias,
             deviceShadowLift = deviceProfile.defaultShadowLift,
             deviceHighlightRolloff = deviceProfile.defaultHighlightRolloff
         )
+        val sharpStrength = cameraSettings.sharpnessProfile.strength
+        val jpegQ = cameraSettings.jpegQuality.quality
 
         if (pendingSingleCapture) {
             pendingSingleCapture = false
@@ -762,7 +840,7 @@ class CameraEngine(
                         source = decoded,
                         params = styleParams,
                         skinProtection = deviceProfile.skinProtectionStrength,
-                        sharpenStrength = 0.22f
+                        sharpenStrength = sharpStrength
                     )
                 }
                 val saved = mediaSaver.saveJpeg(
@@ -772,7 +850,8 @@ class CameraEngine(
                     exposureTimeNs = latestExposureNs,
                     orientationDegrees = latestOrientationDegrees,
                     modeTag = captureModeSnapshot.label,
-                    styleName = activeStyle.preset.label
+                    styleName = activeStyle.preset.label,
+                    jpegQuality = jpegQ
                 )
                 if (finalBmp !== decoded) decoded.recycle()
                 callbacks.onCaptureProgress(0, 0, "")
@@ -793,9 +872,19 @@ class CameraEngine(
             scope.launch {
                 callbacks.onCaptureProgress(total, total, if (isNight) "Stacking Night..." else "Fusing HDR...")
                 val fused = if (isNight) {
-                    ImageProcessor.fuseNightModeFrames(framesCopy, styleParams, deviceProfile.skinProtectionStrength)
+                    ImageProcessor.fuseNightModeFrames(
+                        frames = framesCopy,
+                        params = styleParams,
+                        skinProtection = deviceProfile.skinProtectionStrength,
+                        sharpenStrength = (sharpStrength + 0.04f).coerceAtMost(0.42f)
+                    )
                 } else {
-                    ImageProcessor.fuseSmartHdrFrames(framesCopy, styleParams, deviceProfile.skinProtectionStrength)
+                    ImageProcessor.fuseSmartHdrFrames(
+                        frames = framesCopy,
+                        params = styleParams,
+                        skinProtection = deviceProfile.skinProtectionStrength,
+                        sharpenStrength = sharpStrength
+                    )
                 }
                 framesCopy.forEach { if (!it.isRecycled) it.recycle() }
                 val saved = mediaSaver.saveJpeg(
@@ -805,7 +894,8 @@ class CameraEngine(
                     exposureTimeNs = latestExposureNs,
                     orientationDegrees = latestOrientationDegrees,
                     modeTag = if (isNight) "NIGHT" else "HDR",
-                    styleName = activeStyle.preset.label
+                    styleName = activeStyle.preset.label,
+                    jpegQuality = jpegQ
                 )
                 callbacks.onCaptureProgress(0, 0, "")
                 saved?.let { callbacks.onMediaSaved(it) }
@@ -950,21 +1040,31 @@ class CameraEngine(
 
     private fun pickBestJpegSize(
         map: android.hardware.camera2.params.StreamConfigurationMap,
-        aspectRatio: AspectRatioOption
+        aspectRatio: AspectRatioOption,
+        highDetail: Boolean
     ): Size {
-        val sizes = map.getOutputSizes(ImageFormat.JPEG).orEmpty()
+        val sizes = map.getOutputSizes(ImageFormat.JPEG)?.filterNotNull().orEmpty()
         if (sizes.isEmpty()) return Size(1920, 1440)
-        // Prefer ~12–16MP crisp binned output (iPhone 12/24MP sweet spot: fast burst + zero OOM!)
-        val targetRatio = aspectRatio.widthRatio.toFloat() / aspectRatio.heightRatio.toFloat()
+        // Always prefer native 4:3 when shooting 1:1 (we center-crop cleanly in software)
+        val targetRatio = if (aspectRatio == AspectRatioOption.RATIO_1_1) {
+            4f / 3f
+        } else {
+            aspectRatio.widthRatio.toFloat() / aspectRatio.heightRatio.toFloat()
+        }
         val matchingRatio = sizes.filter {
             val r = it.width.toFloat() / it.height.toFloat()
             kotlin.math.abs(r - targetRatio) < 0.08f
-        }.ifEmpty { sizes.toList() }
-        return matchingRatio
-            .filter { it.width <= 4608 }
-            .maxByOrNull { it.width.toLong() * it.height.toLong() }
-            ?: matchingRatio.maxByOrNull { it.width.toLong() * it.height.toLong() }
-            ?: Size(1920, 1440)
+        }.ifEmpty { sizes }
+
+        return if (highDetail) {
+            matchingRatio.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: Size(4096, 3072)
+        } else {
+            matchingRatio
+                .filter { it.width <= 4608 }
+                .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: matchingRatio.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: Size(1920, 1440)
+        }
     }
 
     private fun computeJpegOrientation(lens: CameraLensSpec): Int {

@@ -82,8 +82,11 @@ fun CameraScreen(viewModel: CameraViewModel) {
         val fp = state.focusPoint ?: Pair(0.5f, 0.45f)
         previewViewRef?.updatePortraitPreview(state.mode == CameraMode.PORTRAIT, state.portraitFStop, fp.first, fp.second)
     }
-    LaunchedEffect(state.isFrontCamera) {
-        previewViewRef?.updateMirror(state.isFrontCamera)
+    LaunchedEffect(state.isFrontCamera, state.settings.mirrorFrontCamera) {
+        previewViewRef?.updateMirror(state.isFrontCamera && state.settings.mirrorFrontCamera)
+    }
+    LaunchedEffect(state.streamWidthPortrait, state.streamHeightPortrait) {
+        previewViewRef?.updateStreamAspect(state.streamWidthPortrait, state.streamHeightPortrait)
     }
 
     DisposableEffect(Unit) {
@@ -206,25 +209,47 @@ fun CameraScreen(viewModel: CameraViewModel) {
                     }
                 }
 
-                // Right cluster: Styles toggle + Drawer chevron
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Right cluster: Aspect Ratio pill + Styles + Settings gear + Quick drawer
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.mode != CameraMode.VIDEO) {
+                        Text(
+                            text = state.aspectRatio.label,
+                            color = if (state.aspectRatio.label != "4:3") CameraYellow else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(GlassPillBg)
+                                .border(0.6.dp, GlassPillBorder, CircleShape)
+                                .clickable { viewModel.cycleAspectRatio() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { viewModel.toggleStylesSheet() }
-                            .padding(6.dp)
+                            .padding(5.dp)
                     ) {
-                        StylesIcon(active = state.showStylesSheet || state.styleConfig.isCustomized, size = 19.dp)
+                        StylesIcon(active = state.showStylesSheet || state.styleConfig.isCustomized, size = 18.dp)
                     }
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable { viewModel.setSettingsSheetVisible(true) }
+                            .padding(5.dp)
+                    ) {
+                        SettingsIcon(tint = if (state.showSettingsSheet) CameraYellow else Color.White, size = 19.dp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
                             .clip(CircleShape)
                             .background(Color(0x662C2C2E))
                             .clickable { viewModel.toggleDrawer() },
                         contentAlignment = Alignment.Center
                     ) {
-                        ChevronIcon(expanded = state.showDrawer, size = 16.dp)
+                        ChevronIcon(expanded = state.showDrawer, size = 15.dp)
                     }
                 }
             }
@@ -245,8 +270,11 @@ fun CameraScreen(viewModel: CameraViewModel) {
                         GridIcon(active = state.showGrid, size = 18.dp)
                     }
                     DrawerChip("Level", state.showLevel) { viewModel.toggleLevel() }
+                    Box(modifier = Modifier.clickable { viewModel.setSettingsSheetVisible(true) }.padding(6.dp)) {
+                        SettingsIcon(tint = CameraYellow, size = 18.dp)
+                    }
                     Box(modifier = Modifier.clickable { viewModel.setDeviceSheetVisible(true) }.padding(6.dp)) {
-                        InfoIcon(tint = CameraYellow, size = 18.dp)
+                        InfoIcon(tint = Color.White, size = 18.dp)
                     }
                 }
             }
@@ -262,12 +290,22 @@ fun CameraScreen(viewModel: CameraViewModel) {
                     1f / state.aspectRatio.portraitAspectRatio()
                 }
                 val density = LocalDensity.current
+                val availW = maxWidth
+                val availH = maxHeight
+                val fitW: androidx.compose.ui.unit.Dp
+                val fitH: androidx.compose.ui.unit.Dp
+                if (availW / availH > frameRatio) {
+                    fitH = availH
+                    fitW = availH * frameRatio
+                } else {
+                    fitW = availW
+                    fitH = availW / frameRatio
+                }
 
                 BoxWithConstraints(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(frameRatio.coerceIn(0.56f, 1.0f))
-                        .clip(RoundedCornerShape(4.dp))
+                        .size(width = fitW, height = fitH)
+                        .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black)
                         .pointerInput(state.mode) {
                             detectTransformGestures { _, _, zoom, _ ->
@@ -572,6 +610,33 @@ fun CameraScreen(viewModel: CameraViewModel) {
                 mediaSaver = viewModel.mediaSaver,
                 onClose = { viewModel.setGalleryVisible(false) },
                 onDelete = { viewModel.deleteMedia(it) }
+            )
+        }
+
+        // Full Camera Settings Sheet
+        if (state.showSettingsSheet) {
+            CameraSettingsSheet(
+                settings = state.settings,
+                supportedVideoQualities = state.activeLens?.supportedVideoQualities.orEmpty(),
+                selectedVideoQuality = state.videoQuality,
+                hdr10BitSupported = state.activeLens?.supportsHdr10BitVideo == true,
+                hdr10BitEnabled = state.hdr10BitEnabled,
+                deviceName = state.deviceProfile.displayName,
+                onAspectRatioChange = { viewModel.setAspectRatio(it) },
+                onMirrorFrontChange = { viewModel.setMirrorFrontCamera(it) },
+                onSmartHdrChange = { viewModel.setSmartHdrEnabled(it) },
+                onHighDetailChange = { viewModel.setHighDetailCapture(it) },
+                onJpegQualityChange = { viewModel.setJpegQuality(it) },
+                onSharpnessChange = { viewModel.setSharpnessProfile(it) },
+                onTimerChange = { viewModel.setTimerOption(it) },
+                onGridChange = { viewModel.setGridEnabled(it) },
+                onLevelChange = { viewModel.setLevelEnabled(it) },
+                onVideoQualityChange = { viewModel.setVideoQuality(it) },
+                onHdr10BitChange = { viewModel.setHdr10BitVideo(it) },
+                onVideoStabilizationChange = { viewModel.setVideoStabilization(it) },
+                onOpenDiagnostics = { viewModel.setDeviceSheetVisible(true) },
+                onResetSettings = { viewModel.resetAllSettings() },
+                onDismiss = { viewModel.setSettingsSheetVisible(false) }
             )
         }
 

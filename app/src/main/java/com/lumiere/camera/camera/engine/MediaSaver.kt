@@ -41,7 +41,8 @@ class MediaSaver(private val context: Context) {
         exposureTimeNs: Long?,
         orientationDegrees: Int,
         modeTag: String,
-        styleName: String
+        styleName: String,
+        jpegQuality: Int = 98
     ): CapturedMedia? = withContext(Dispatchers.IO) {
         val timestamp = System.currentTimeMillis()
         val displayName = "IMG_${dateFormat.format(Date(timestamp))}_$modeTag.jpg"
@@ -57,7 +58,7 @@ class MediaSaver(private val context: Context) {
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext null
         try {
             val jpegBytes = ByteArrayOutputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 96, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(85, 100), out)
                 out.toByteArray()
             }
 
@@ -327,8 +328,16 @@ class MediaSaver(private val context: Context) {
         runCatching { resolver.delete(Uri.parse(uriString), null, null) > 0 }.getOrDefault(false)
     }
 
-    fun decodeAndRotateJpegBytes(bytes: ByteArray, orientationDegrees: Int): Bitmap? {
-        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    fun decodeAndRotateJpegBytes(
+        bytes: ByteArray,
+        orientationDegrees: Int,
+        mirrorHorizontal: Boolean = false,
+        targetAspectWidthToHeight: Float? = null
+    ): Bitmap? {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         val exifOrientation = runCatching {
             ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
@@ -336,20 +345,56 @@ class MediaSaver(private val context: Context) {
             )
         }.getOrDefault(ExifInterface.ORIENTATION_UNDEFINED)
 
-        val rotation = when (exifOrientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> orientationDegrees.toFloat()
+        val matrix = android.graphics.Matrix()
+        when (exifOrientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> if (orientationDegrees != 0) matrix.postRotate(orientationDegrees.toFloat())
+        }
+        if (mirrorHorizontal) {
+            matrix.postScale(-1f, 1f)
         }
 
-        return if (rotation != 0f) {
-            val matrix = android.graphics.Matrix().apply { postRotate(rotation) }
-            val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-            if (rotated !== raw) raw.recycle()
-            rotated
+        val oriented = if (!matrix.isIdentity) {
+            val out = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            if (out !== raw) raw.recycle()
+            out
         } else {
             raw
         }
+
+        if (targetAspectWidthToHeight == null || targetAspectWidthToHeight <= 0f) return oriented
+
+        // Preserve portrait vs landscape orientation when matching chosen ratio (4:3, 16:9, 1:1)
+        val isPortrait = oriented.height >= oriented.width
+        val desiredRatio = if (isPortrait) 1f / targetAspectWidthToHeight else targetAspectWidthToHeight
+        val currentRatio = oriented.width.toFloat() / oriented.height.toFloat()
+        if (kotlin.math.abs(currentRatio - desiredRatio) < 0.025f) return oriented
+
+        val cropW: Int
+        val cropH: Int
+        if (currentRatio > desiredRatio) {
+            cropH = oriented.height
+            cropW = (cropH * desiredRatio).toInt().coerceIn(1, oriented.width)
+        } else {
+            cropW = oriented.width
+            cropH = (cropW / desiredRatio).toInt().coerceIn(1, oriented.height)
+        }
+        val left = (oriented.width - cropW) / 2
+        val top = (oriented.height - cropH) / 2
+        val cropped = Bitmap.createBitmap(oriented, left, top, cropW, cropH)
+        if (cropped !== oriented) oriented.recycle()
+        return cropped
     }
 }
