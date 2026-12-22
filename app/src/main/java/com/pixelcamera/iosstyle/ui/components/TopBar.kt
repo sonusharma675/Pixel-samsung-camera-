@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
@@ -48,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.pixelcamera.iosstyle.data.AspectRatioMode
 import com.pixelcamera.iosstyle.data.CameraMode
 import com.pixelcamera.iosstyle.data.FlashMode
+import com.pixelcamera.iosstyle.data.PhotoQualityMode
 import com.pixelcamera.iosstyle.data.TimerMode
 import com.pixelcamera.iosstyle.data.VideoResolution
 import com.pixelcamera.iosstyle.ui.theme.CameraColors
@@ -60,6 +60,8 @@ fun CameraTopBar(
     timerMode: TimerMode,
     showGrid: Boolean,
     videoResolution: VideoResolution,
+    photoQualityMode: PhotoQualityMode,
+    highRes50MpMode: Boolean,
     isRecording: Boolean,
     recordingDurationMs: Long,
     isDrawerOpen: Boolean,
@@ -67,12 +69,12 @@ fun CameraTopBar(
     hasActiveStyle: Boolean,
     isDepthSliderOpen: Boolean,
     apertureFStop: Float,
-    livePhotoEnabled: Boolean,
     onCycleFlash: () -> Unit,
     onToggleDrawer: () -> Unit,
     onToggleStylePad: () -> Unit,
     onToggleDepthSlider: () -> Unit,
-    onToggleLivePhoto: () -> Unit,
+    onCyclePhotoQuality: () -> Unit,
+    onToggleHighRes: () -> Unit,
     onCycleVideoResolution: () -> Unit,
     onCycleAspectRatio: () -> Unit,
     onCycleTimer: () -> Unit,
@@ -94,7 +96,7 @@ fun CameraTopBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left cluster: Flash + Live/Photo status
+                // Left cluster: Flash + Blur f/ (Portrait) OR MAX/50MP badge (Photo/Selfie)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -118,49 +120,60 @@ fun CameraTopBar(
                     }
 
                     if (mode == CameraMode.PHOTO || mode == CameraMode.SELFIE) {
-                        GlassCircleButton(
-                            onClick = onToggleLivePhoto,
-                            active = livePhotoEnabled,
-                            size = 38.dp
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(17.dp))
+                                .background(
+                                    if (highRes50MpMode) Color(0x40FFD60A) else CameraColors.GlassPill
+                                )
+                                .border(
+                                    0.7.dp,
+                                    if (highRes50MpMode) CameraColors.AppleYellow.copy(alpha = 0.7f) else CameraColors.GlassBorder,
+                                    RoundedCornerShape(17.dp)
+                                )
+                                .clickable(onClick = onToggleHighRes)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = "Live Enhance",
-                                tint = if (livePhotoEnabled) CameraColors.AppleYellow else CameraColors.WhiteMuted,
-                                modifier = Modifier.size(17.dp)
+                            Text(
+                                text = if (highRes50MpMode) "MAX RES" else "12MP",
+                                color = if (highRes50MpMode) CameraColors.AppleYellow else CameraColors.WhiteMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp
                             )
                         }
                     }
 
                     if (mode == CameraMode.PORTRAIT) {
-                        // Apple-style f/ Depth badge
                         Box(
                             modifier = Modifier
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(18.dp))
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(17.dp))
                                 .background(
                                     if (isDepthSliderOpen) CameraColors.AppleYellow else CameraColors.GlassPill
                                 )
                                 .border(
                                     0.6.dp,
                                     if (isDepthSliderOpen) Color.Transparent else CameraColors.GlassBorder,
-                                    RoundedCornerShape(18.dp)
+                                    RoundedCornerShape(17.dp)
                                 )
                                 .clickable(onClick = onToggleDepthSlider)
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "f/${String.format("%.1f", apertureFStop)}",
+                                text = "BLUR f/${String.format("%.1f", apertureFStop)}",
                                 color = if (isDepthSliderOpen) CameraColors.Black else CameraColors.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
 
-                // Center pill: Video resolution OR expandable chevron
+                // Center pill: Video resolution OR expandable chevron / Photo quality mode
                 if (mode == CameraMode.VIDEO) {
                     Box(
                         modifier = Modifier
@@ -195,7 +208,7 @@ fun CameraTopBar(
                     }
                 }
 
-                // Right cluster: Photographic Styles pad toggle + Settings/Drawer
+                // Right cluster: Photographic Styles pad toggle + Settings
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -244,7 +257,7 @@ fun CameraTopBar(
                     .background(CameraColors.GlassDark)
                     .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(24.dp))
                     .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 DrawerTextAction(
@@ -252,6 +265,13 @@ fun CameraTopBar(
                     active = aspectRatio != AspectRatioMode.RATIO_4_3,
                     onClick = onCycleAspectRatio
                 )
+                if (mode == CameraMode.PHOTO || mode == CameraMode.SELFIE) {
+                    DrawerTextAction(
+                        label = photoQualityMode.shortLabel,
+                        active = photoQualityMode != PhotoQualityMode.PRO_MAX,
+                        onClick = onCyclePhotoQuality
+                    )
+                }
                 DrawerIconAction(
                     icon = Icons.Rounded.Timer,
                     label = timerMode.label,
@@ -267,7 +287,7 @@ fun CameraTopBar(
                 if (mode == CameraMode.PORTRAIT) {
                     DrawerIconAction(
                         icon = Icons.Rounded.BlurOn,
-                        label = "Depth",
+                        label = "Blur",
                         active = isDepthSliderOpen,
                         onClick = onToggleDepthSlider
                     )
@@ -341,8 +361,8 @@ private fun DrawerTextAction(label: String, active: Boolean, onClick: () -> Unit
         Text(
             text = label,
             color = if (active) CameraColors.AppleYellow else CameraColors.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
         )
     }
 }

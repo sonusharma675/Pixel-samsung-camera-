@@ -58,51 +58,116 @@ import kotlin.math.roundToInt
 fun ZoomPillSelector(
     presets: List<Float>,
     currentZoom: Float,
+    minZoom: Float,
+    maxZoom: Float = 100f,
+    showSlider: Boolean,
+    onToggleSlider: () -> Unit,
     onSelectZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color(0x8A1A1A1C))
-            .border(0.6.dp, Color(0x2EFFFFFF), RoundedCornerShape(22.dp))
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        presets.forEach { preset ->
-            val isSelected = abs(currentZoom - preset) < 0.18f ||
-                (preset == presets.last() && currentZoom > preset)
-            val label = when {
-                isSelected -> {
-                    val rounded = (currentZoom * 10f).roundToInt() / 10f
-                    if (rounded == rounded.toInt().toFloat()) "${rounded.toInt()}×" else "${rounded}×"
-                }
-                preset < 1f -> String.format("%.1f", preset).removePrefix("0")
-                else -> preset.toInt().toString()
-            }
-            val size by animateDpAsState(
-                targetValue = if (isSelected) 38.dp else 32.dp,
-                animationSpec = spring(stiffness = 500f),
-                label = "zoomSize"
-            )
-            Box(
+        if (showSlider) {
+            // Smooth logarithmic slider from minZoom (e.g. 0.5x) up to 100x Super Zoom
+            val minLog = kotlin.math.ln(minZoom.coerceAtLeast(0.5f).toDouble()).toFloat()
+            val maxLog = kotlin.math.ln(maxZoom.coerceAtLeast(2f).toDouble()).toFloat()
+            val currentLog = kotlin.math.ln(currentZoom.coerceIn(minZoom, maxZoom).toDouble()).toFloat()
+            val sliderVal = ((currentLog - minLog) / (maxLog - minLog).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+
+            Column(
                 modifier = Modifier
-                    .size(size)
-                    .clip(CircleShape)
-                    .background(if (isSelected) Color(0xCC2C2C2E) else Color.Transparent)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelectZoom(preset) },
-                contentAlignment = Alignment.Center
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xC8141416))
+                    .border(0.6.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = label,
-                    color = if (isSelected) CameraColors.AppleYellow else CameraColors.White,
-                    fontSize = if (isSelected) 12.sp else 11.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                    text = if (currentZoom >= 10f) "${currentZoom.roundToInt()}× SUPER ZOOM"
+                    else "${String.format("%.1f", currentZoom)}×",
+                    color = CameraColors.AppleYellow,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp
                 )
+                androidx.compose.material3.Slider(
+                    value = sliderVal,
+                    onValueChange = { t ->
+                        val next = kotlin.math.exp((minLog + t * (maxLog - minLog)).toDouble()).toFloat()
+                        onSelectZoom(next.coerceIn(minZoom, maxZoom))
+                    },
+                    valueRange = 0f..1f,
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = CameraColors.AppleYellow,
+                        activeTrackColor = CameraColors.AppleYellow,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        LazyRow(
+            modifier = Modifier
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0x9E141416))
+                .border(0.6.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp))
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(presets.size) { idx ->
+                val preset = presets[idx]
+                val nextPreset = presets.getOrNull(idx + 1)
+                val isSelected = when {
+                    preset == presets.last() -> currentZoom >= preset * 0.85f
+                    nextPreset != null -> currentZoom >= preset * 0.85f && currentZoom < (preset + nextPreset) / 2f
+                    else -> abs(currentZoom - preset) < 0.25f
+                }
+                val label = when {
+                    isSelected -> {
+                        if (currentZoom >= 10f) "${currentZoom.roundToInt()}×"
+                        else {
+                            val rounded = (currentZoom * 10f).roundToInt() / 10f
+                            if (rounded == rounded.toInt().toFloat()) "${rounded.toInt()}×" else "${rounded}×"
+                        }
+                    }
+                    preset < 1f -> String.format("%.1f", preset).removePrefix("0")
+                    else -> preset.toInt().toString()
+                }
+                val size by animateDpAsState(
+                    targetValue = if (isSelected) 40.dp else 32.dp,
+                    animationSpec = spring(stiffness = 500f),
+                    label = "zoomSize"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(size)
+                        .clip(CircleShape)
+                        .background(if (isSelected) Color(0xCC2C2C2E) else Color.Transparent)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (isSelected) {
+                                onToggleSlider()
+                            } else {
+                                onSelectZoom(preset)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) CameraColors.AppleYellow else CameraColors.White,
+                        fontSize = if (preset >= 100f) 9.sp else if (isSelected) 11.sp else 10.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

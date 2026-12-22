@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
 import android.media.MediaActionSound
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +22,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -56,11 +59,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -68,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.pixelcamera.iosstyle.R
 import com.pixelcamera.iosstyle.camera.CameraController
 import com.pixelcamera.iosstyle.camera.rememberHorizonRollDegrees
@@ -76,11 +80,14 @@ import com.pixelcamera.iosstyle.data.CameraMode
 import com.pixelcamera.iosstyle.data.CameraSettings
 import com.pixelcamera.iosstyle.data.FlashMode
 import com.pixelcamera.iosstyle.data.FocusPointState
+import com.pixelcamera.iosstyle.data.GooglePhotosHelper
 import com.pixelcamera.iosstyle.data.MediaItem
 import com.pixelcamera.iosstyle.data.MediaRepository
 import com.pixelcamera.iosstyle.data.PanoramaState
+import com.pixelcamera.iosstyle.data.PhotoQualityMode
 import com.pixelcamera.iosstyle.data.PhotographicStylePreset
 import com.pixelcamera.iosstyle.data.PortraitLighting
+import com.pixelcamera.iosstyle.data.SensorProfile
 import com.pixelcamera.iosstyle.data.SettingsRepository
 import com.pixelcamera.iosstyle.data.StyleAdjustment
 import com.pixelcamera.iosstyle.data.TimerMode
@@ -88,6 +95,7 @@ import com.pixelcamera.iosstyle.data.VideoResolution
 import com.pixelcamera.iosstyle.processing.ImageProcessor
 import com.pixelcamera.iosstyle.ui.components.CameraBottomDeck
 import com.pixelcamera.iosstyle.ui.components.CameraTopBar
+import com.pixelcamera.iosstyle.ui.components.CaptureProcessingPill
 import com.pixelcamera.iosstyle.ui.components.CountdownOverlay
 import com.pixelcamera.iosstyle.ui.components.HorizonLevelIndicator
 import com.pixelcamera.iosstyle.ui.components.PanoramaGuideOverlay
@@ -96,6 +104,7 @@ import com.pixelcamera.iosstyle.ui.components.PortraitControlDeck
 import com.pixelcamera.iosstyle.ui.components.PortraitLightingPreviewOverlay
 import com.pixelcamera.iosstyle.ui.components.PortraitSubjectReticle
 import com.pixelcamera.iosstyle.ui.components.RuleOfThirdsGrid
+import com.pixelcamera.iosstyle.ui.components.SuperZoomRadarMinimap
 import com.pixelcamera.iosstyle.ui.components.TapFocusReticle
 import com.pixelcamera.iosstyle.ui.components.ZoomPillSelector
 import com.pixelcamera.iosstyle.ui.theme.CameraColors
@@ -158,9 +167,11 @@ fun CameraScreen(
     var flashMode by remember { mutableStateOf(FlashMode.OFF) }
     var aspectRatio by remember { mutableStateOf(AspectRatioMode.RATIO_4_3) }
     var timerMode by remember { mutableStateOf(TimerMode.OFF) }
+    var photoQualityMode by remember { mutableStateOf(PhotoQualityMode.PRO_MAX) }
     var isDrawerOpen by remember { mutableStateOf(false) }
     var isStylePadOpen by remember { mutableStateOf(false) }
-    var isDepthSliderOpen by remember { mutableStateOf(false) }
+    var isDepthSliderOpen by remember { mutableStateOf(true) } // Visible immediately in Portrait mode!
+    var showZoomSlider by remember { mutableStateOf(false) }
     var showGallery by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
 
@@ -171,20 +182,25 @@ fun CameraScreen(
     // Photographic Styles state
     var styleAdjustment by remember { mutableStateOf(StyleAdjustment()) }
 
-    // Zoom & focus state
-    var minZoom by remember { mutableFloatStateOf(1f) }
-    var maxZoom by remember { mutableFloatStateOf(8f) }
+    // Zoom & focus state (up to 100x Super Zoom!)
+    var hardwareMinZoom by remember { mutableFloatStateOf(0.5f) }
+    var hardwareMaxZoom by remember { mutableFloatStateOf(10f) }
     var currentZoom by remember { mutableFloatStateOf(1f) }
-    var zoomPresets by remember { mutableStateOf(listOf(1f, 2f)) }
+    var digitalZoomFactor by remember { mutableFloatStateOf(1f) }
+    var zoomPresets by remember { mutableStateOf(listOf(0.5f, 1f, 2f, 3f, 10f, 30f, 100f)) }
     var exposureIndexRange by remember { mutableStateOf(android.util.Range(0, 0)) }
     var exposureValue by remember { mutableFloatStateOf(0f) }
     var focusPoint by remember { mutableStateOf<FocusPointState?>(null) }
+    var sensorProfile by remember { mutableStateOf(SensorProfile()) }
 
     // Video & Pano & Capture feedback state
     var isRecording by remember { mutableStateOf(false) }
     var recordingDurationMs by remember { mutableLongStateOf(0L) }
     var countdownSec by remember { mutableIntStateOf(0) }
     var isCapturing by remember { mutableStateOf(false) }
+    var processingLabel by remember { mutableStateOf<String?>(null) }
+    var lastCapturedUri by remember { mutableStateOf<Uri?>(null) }
+    var showPhotosChip by remember { mutableStateOf(false) }
     var shutterFlashAlpha by remember { mutableFloatStateOf(0f) }
     var flipRotationDeg by remember { mutableFloatStateOf(0f) }
     var panoramaState by remember { mutableStateOf(PanoramaState()) }
@@ -205,12 +221,10 @@ fun CameraScreen(
 
     val horizonRoll by rememberHorizonRollDegrees()
 
-    // Sync default aspect ratio from DataStore initially
     LaunchedEffect(settings.defaultAspectRatio) {
         aspectRatio = settings.defaultAspectRatio
     }
 
-    // Load gallery items
     fun refreshGallery() {
         scope.launch {
             galleryItems = MediaRepository.loadCapturedMedia(context)
@@ -236,8 +250,16 @@ fun CameraScreen(
         }
     }
 
-    // Bind CameraX whenever mode, lens, aspect ratio, or video resolution changes
-    LaunchedEffect(cameraReady, currentMode, lensFacing, aspectRatio, settings.videoResolution) {
+    // Bind CameraX with peak quality hints whenever lens/mode/resolution/50MP changes
+    LaunchedEffect(
+        cameraReady,
+        currentMode,
+        lensFacing,
+        aspectRatio,
+        settings.videoResolution,
+        photoQualityMode,
+        settings.highRes50MpMode
+    ) {
         if (!cameraReady) return@LaunchedEffect
         controller.bind(
             lifecycleOwner = lifecycleOwner,
@@ -247,15 +269,21 @@ fun CameraScreen(
             aspectRatioMode = aspectRatio,
             flashMode = flashMode,
             videoResolution = settings.videoResolution,
-            onZoomStateUpdated = { minZ, maxZ, curZ, presets ->
-                minZoom = minZ
-                maxZoom = maxZ
+            photoQualityMode = photoQualityMode,
+            highRes50MpMode = settings.highRes50MpMode,
+            onZoomStateUpdated = { minZ, maxHwZ, curZ, presets ->
+                hardwareMinZoom = minZ
+                hardwareMaxZoom = maxHwZ
                 currentZoom = curZ
+                digitalZoomFactor = 1f
                 zoomPresets = presets
             },
             onExposureRangeUpdated = { range ->
                 exposureIndexRange = range
                 exposureValue = 0f
+            },
+            onSensorProfileUpdated = { profile ->
+                sensorProfile = profile
             },
             onError = { err ->
                 Toast.makeText(context, "Bind error: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
@@ -282,24 +310,27 @@ fun CameraScreen(
         }
     }
 
-    // Auto-hide tap-to-focus square after 4.5s
     LaunchedEffect(focusPoint?.timestampMs) {
         val fp = focusPoint ?: return@LaunchedEffect
         delay(4500L)
-        if (focusPoint?.timestampMs == fp.timestampMs) {
-            focusPoint = null
+        if (focusPoint?.timestampMs == fp.timestampMs) focusPoint = null
+    }
+
+    LaunchedEffect(showPhotosChip) {
+        if (showPhotosChip) {
+            delay(4200L)
+            showPhotosChip = false
         }
     }
 
-    // Shutter blink decay
     val animatedFlash by animateFloatAsState(
         targetValue = shutterFlashAlpha,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = 110),
         label = "shutterFlash"
     )
     LaunchedEffect(shutterFlashAlpha) {
         if (shutterFlashAlpha > 0f) {
-            delay(80L)
+            delay(75L)
             shutterFlashAlpha = 0f
         }
     }
@@ -312,19 +343,14 @@ fun CameraScreen(
         val maxFrames = 9
         for (i in 0 until maxFrames) {
             if (!panoramaState.isCapturing) break
-            val frame = previewView.bitmap
-            if (frame != null) {
-                panoFrames.add(frame)
-            }
-            val progress = (i + 1).toFloat() / maxFrames
+            previewView.bitmap?.let { panoFrames.add(it) }
             panoramaState = panoramaState.copy(
                 frameCount = panoFrames.size,
-                progress = progress,
+                progress = (i + 1).toFloat() / maxFrames,
                 statusMessage = "Captured ${panoFrames.size}/$maxFrames · Pan steadily →"
             )
             delay(480L)
         }
-        // Finish stitching automatically
         if (panoramaState.isCapturing) {
             panoramaState = panoramaState.copy(statusMessage = "Stitching panorama…")
             val uri = ImageProcessor.stitchAndSavePanorama(context, panoFrames.toList())
@@ -333,16 +359,30 @@ fun CameraScreen(
             panoramaState = PanoramaState()
             if (uri != null) {
                 refreshGallery()
-                Toast.makeText(context, "Panorama saved", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Failed to stitch panorama", Toast.LENGTH_SHORT).show()
+                lastCapturedUri = uri
+                if (settings.autoOpenAfterCapture) {
+                    GooglePhotosHelper.openMedia(context, uri, "image/jpeg")
+                } else {
+                    showPhotosChip = true
+                }
             }
         }
+    }
+
+    fun applyTargetZoom(target: Float) {
+        val clamped = target.coerceIn(hardwareMinZoom, CameraController.SUPER_ZOOM_MAX)
+        currentZoom = clamped
+        digitalZoomFactor = controller.applyZoom(clamped)
     }
 
     fun executePhotoCapture() {
         if (isCapturing) return
         isCapturing = true
+        processingLabel = when {
+            currentMode == CameraMode.PORTRAIT -> "Applying AI Background Blur…"
+            digitalZoomFactor > 1.05f -> "Enhancing ${currentZoom.roundToInt()}× Super Zoom…"
+            else -> "Capturing Full Detail…"
+        }
         if (settings.shutterSound) {
             runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
         }
@@ -363,12 +403,23 @@ fun CameraScreen(
                     apertureFStop = apertureFStop,
                     focusNormalizedX = focusPoint?.normalizedX ?: 0.5f,
                     focusNormalizedY = focusPoint?.normalizedY ?: 0.44f,
-                    mirrorHorizontally = shouldMirror
+                    mirrorHorizontally = shouldMirror,
+                    digitalZoomFactor = digitalZoomFactor,
+                    detailSharpening = settings.detailSharpening
                 )
-                if (uri != null) refreshGallery()
+                if (uri != null) {
+                    refreshGallery()
+                    lastCapturedUri = uri
+                    if (settings.autoOpenAfterCapture) {
+                        GooglePhotosHelper.openMedia(context, uri, "image/jpeg")
+                    } else {
+                        showPhotosChip = true
+                    }
+                }
             } catch (e: Exception) {
                 Toast.makeText(context, "Capture failed: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
             } finally {
+                processingLabel = null
                 isCapturing = false
             }
         }
@@ -393,6 +444,8 @@ fun CameraScreen(
                             recordingDurationMs = 0L
                             if (uri != null) {
                                 refreshGallery()
+                                lastCapturedUri = uri
+                                showPhotosChip = true
                             } else if (err != null) {
                                 Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                             }
@@ -402,7 +455,6 @@ fun CameraScreen(
             }
             CameraMode.PANO -> {
                 if (panoramaState.isCapturing) {
-                    // Stop early & stitch collected frames
                     scope.launch {
                         panoramaState = panoramaState.copy(isCapturing = false, statusMessage = "Stitching panorama…")
                         val uri = ImageProcessor.stitchAndSavePanorama(context, panoFrames.toList())
@@ -411,7 +463,12 @@ fun CameraScreen(
                         panoramaState = PanoramaState()
                         if (uri != null) {
                             refreshGallery()
-                            Toast.makeText(context, "Panorama saved", Toast.LENGTH_SHORT).show()
+                            lastCapturedUri = uri
+                            if (settings.autoOpenAfterCapture) {
+                                GooglePhotosHelper.openMedia(context, uri, "image/jpeg")
+                            } else {
+                                showPhotosChip = true
+                            }
                         }
                     }
                 } else {
@@ -440,7 +497,6 @@ fun CameraScreen(
         }
     }
 
-    // Main Apple Camera Layout
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -453,7 +509,6 @@ fun CameraScreen(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top glass control bar
             CameraTopBar(
                 mode = currentMode,
                 flashMode = flashMode,
@@ -461,6 +516,8 @@ fun CameraScreen(
                 timerMode = timerMode,
                 showGrid = settings.showGrid,
                 videoResolution = settings.videoResolution,
+                photoQualityMode = photoQualityMode,
+                highRes50MpMode = settings.highRes50MpMode,
                 isRecording = isRecording,
                 recordingDurationMs = recordingDurationMs,
                 isDrawerOpen = isDrawerOpen,
@@ -468,7 +525,6 @@ fun CameraScreen(
                 hasActiveStyle = !styleAdjustment.isDefault,
                 isDepthSliderOpen = isDepthSliderOpen,
                 apertureFStop = apertureFStop,
-                livePhotoEnabled = settings.livePhotoEnabled,
                 onCycleFlash = {
                     val vals = FlashMode.entries
                     flashMode = vals[(vals.indexOf(flashMode) + 1) % vals.size]
@@ -483,9 +539,13 @@ fun CameraScreen(
                     isDepthSliderOpen = !isDepthSliderOpen
                     if (isDepthSliderOpen) isStylePadOpen = false
                 },
-                onToggleLivePhoto = {
+                onCyclePhotoQuality = {
+                    val vals = PhotoQualityMode.entries
+                    photoQualityMode = vals[(vals.indexOf(photoQualityMode) + 1) % vals.size]
+                },
+                onToggleHighRes = {
                     scope.launch {
-                        settingsRepository.update { it.copy(livePhotoEnabled = !it.livePhotoEnabled) }
+                        settingsRepository.update { it.copy(highRes50MpMode = !it.highRes50MpMode) }
                     }
                 },
                 onCycleVideoResolution = {
@@ -535,20 +595,23 @@ fun CameraScreen(
                                 )
                             }
                         }
-                        .pointerInput(minZoom, maxZoom) {
+                        .pointerInput(hardwareMinZoom) {
                             detectTransformGestures { _, _, zoomChange, _ ->
-                                val nextZoom = (currentZoom * zoomChange).coerceIn(minZoom, maxZoom)
-                                currentZoom = nextZoom
-                                controller.setZoomRatio(nextZoom)
+                                applyTargetZoom(currentZoom * zoomChange)
                             }
                         }
                 ) {
+                    // Hybrid 100x live preview scaling matches captured digitalZoomFactor pixel-for-pixel
                     AndroidView(
                         factory = { previewView },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = digitalZoomFactor,
+                                scaleY = digitalZoomFactor
+                            )
                     )
 
-                    // Live Portrait Lighting stage/contour/high-key backdrop overlay
                     if (currentMode == CameraMode.PORTRAIT) {
                         PortraitLightingPreviewOverlay(
                             lighting = portraitLighting,
@@ -557,12 +620,8 @@ fun CameraScreen(
                         )
                     }
 
-                    // Rule-of-thirds grid
-                    if (settings.showGrid) {
-                        RuleOfThirdsGrid()
-                    }
+                    if (settings.showGrid) RuleOfThirdsGrid()
 
-                    // Subtle Horizon Level indicator
                     if (settings.showLevel && currentMode != CameraMode.PANO) {
                         HorizonLevelIndicator(
                             rollDegrees = horizonRoll,
@@ -570,17 +629,61 @@ fun CameraScreen(
                         )
                     }
 
-                    // Portrait yellow bracket reticle + lighting badge (matches screenshot!)
+                    // 100x Super Zoom Radar Minimap in top-left corner when zoomed >= 10x
+                    if (currentZoom >= 10f && currentMode != CameraMode.PANO) {
+                        SuperZoomRadarMinimap(
+                            currentZoom = currentZoom,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(12.dp)
+                        )
+                    }
+
+                    // Subtle live processing pill (AI Portrait Bokeh / 100x Super Zoom)
+                    processingLabel?.let { label ->
+                        CaptureProcessingPill(
+                            label = label,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                        )
+                    }
+
+                    // Quick "Open in Google Photos →" pill after capture when auto-open is off
+                    if (showPhotosChip && lastCapturedUri != null && processingLabel == null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xDD141416))
+                                .border(0.8.dp, CameraColors.AppleYellow, RoundedCornerShape(18.dp))
+                                .clickable {
+                                    lastCapturedUri?.let {
+                                        GooglePhotosHelper.openMedia(context, it, "image/jpeg")
+                                    }
+                                    showPhotosChip = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "Open in Google Photos →",
+                                color = CameraColors.AppleYellow,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     if (currentMode == CameraMode.PORTRAIT && !isStylePadOpen) {
                         PortraitSubjectReticle(
                             lighting = portraitLighting,
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .padding(bottom = 26.dp)
+                                .padding(bottom = 52.dp)
                         )
                     }
 
-                    // Tap-to-focus yellow reticle + EV slider
                     focusPoint?.let { fp ->
                         TapFocusReticle(
                             focusPoint = fp,
@@ -594,7 +697,6 @@ fun CameraScreen(
                         )
                     }
 
-                    // Panorama guide bar
                     if (currentMode == CameraMode.PANO) {
                         PanoramaGuideOverlay(
                             state = panoramaState,
@@ -602,7 +704,6 @@ fun CameraScreen(
                         )
                     }
 
-                    // Countdown overlay
                     if (countdownSec > 0) {
                         CountdownOverlay(
                             secondsRemaining = countdownSec,
@@ -610,23 +711,26 @@ fun CameraScreen(
                         )
                     }
 
-                    // Floating zoom selector pill inside bottom of viewfinder
-                    if (currentMode != CameraMode.PANO && !isStylePadOpen) {
+                    // 0.5x – 100x Super Zoom Pill Bar + optional logarithmic ruler slider
+                    if (currentMode != CameraMode.PANO && !isStylePadOpen && currentMode != CameraMode.PORTRAIT) {
                         ZoomPillSelector(
                             presets = zoomPresets,
                             currentZoom = currentZoom,
+                            minZoom = hardwareMinZoom,
+                            maxZoom = CameraController.SUPER_ZOOM_MAX,
+                            showSlider = showZoomSlider,
+                            onToggleSlider = { showZoomSlider = !showZoomSlider },
                             onSelectZoom = { ratio ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentZoom = ratio
-                                controller.setZoomRatio(ratio)
+                                applyTargetZoom(ratio)
                             },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = if (currentMode == CameraMode.PORTRAIT) 86.dp else 14.dp)
+                                .padding(bottom = 12.dp)
                         )
                     }
 
-                    // Portrait Lighting wheel + Depth f/ slider
+                    // Portrait Mode: ALWAYS-VISIBLE Background Blur f-stop slider + Lighting Wheel!
                     if (currentMode == CameraMode.PORTRAIT && !isStylePadOpen) {
                         PortraitControlDeck(
                             selectedLighting = portraitLighting,
@@ -642,11 +746,10 @@ fun CameraScreen(
                             },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 10.dp)
+                                .padding(bottom = 8.dp)
                         )
                     }
 
-                    // Capture flash pulse
                     if (animatedFlash > 0.01f) {
                         Box(
                             modifier = Modifier
@@ -657,7 +760,6 @@ fun CameraScreen(
                 }
             }
 
-            // Expandable Photographic Styles 2D Dot-Matrix Pad (matches screenshot!)
             AnimatedVisibility(
                 visible = isStylePadOpen && !isRecording,
                 enter = fadeIn() + expandVertically(),
@@ -677,7 +779,6 @@ fun CameraScreen(
                 )
             }
 
-            // Bottom Apple Mode Carousel & Shutter Deck
             CameraBottomDeck(
                 mode = currentMode,
                 availableModes = modes,
@@ -688,24 +789,34 @@ fun CameraScreen(
                 onSelectMode = { next ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     currentMode = next
-                    if (next == CameraMode.SELFIE) {
-                        lensFacing = CameraSelector.LENS_FACING_FRONT
-                    } else if (next == CameraMode.PANO) {
-                        lensFacing = CameraSelector.LENS_FACING_BACK
-                        isStylePadOpen = false
-                    }
-                    if (next != CameraMode.PORTRAIT) {
-                        isDepthSliderOpen = false
+                    showZoomSlider = false
+                    when (next) {
+                        CameraMode.SELFIE -> lensFacing = CameraSelector.LENS_FACING_FRONT
+                        CameraMode.PORTRAIT -> {
+                            isDepthSliderOpen = true
+                            isStylePadOpen = false
+                        }
+                        CameraMode.PANO -> {
+                            lensFacing = CameraSelector.LENS_FACING_BACK
+                            isStylePadOpen = false
+                        }
+                        else -> Unit
                     }
                 },
                 onShutterClick = ::handleShutterClick,
                 onOpenGallery = {
-                    refreshGallery()
-                    showGallery = true
+                    val latest = galleryItems.firstOrNull()
+                    if (settings.openInGooglePhotos && latest != null) {
+                        GooglePhotosHelper.openMedia(context, latest.uri, latest.mimeType)
+                    } else {
+                        refreshGallery()
+                        showGallery = true
+                    }
                 },
                 onFlipCamera = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     flipRotationDeg += 180f
+                    showZoomSlider = false
                     lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                         CameraSelector.LENS_FACING_FRONT
                     } else {
@@ -715,25 +826,22 @@ fun CameraScreen(
             )
         }
 
-        // Full-screen Gallery Overlay
         if (showGallery) {
             GalleryScreen(
                 items = galleryItems,
                 onClose = { showGallery = false },
                 onDeleteItem = { item ->
                     scope.launch {
-                        if (MediaRepository.deleteMedia(context, item.uri)) {
-                            refreshGallery()
-                        }
+                        if (MediaRepository.deleteMedia(context, item.uri)) refreshGallery()
                     }
                 }
             )
         }
 
-        // iOS-styled Camera Settings Sheet
         if (showSettings) {
             CameraSettingsSheet(
                 settings = settings,
+                sensorProfile = sensorProfile,
                 onUpdate = { transform ->
                     scope.launch { settingsRepository.update(transform) }
                 },

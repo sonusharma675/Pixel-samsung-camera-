@@ -135,20 +135,18 @@ fun PortraitControlDeck(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp
             )
-            if (isHardwareBokehActive) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0x33FFFFFF))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = "HW BOKEH",
-                        color = CameraColors.WhiteMuted,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0x33FFD60A))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = if (isHardwareBokehActive) "HW + AI BOKEH" else "AI BOKEH",
+                    color = CameraColors.AppleYellow,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -160,13 +158,14 @@ private fun DepthControlSlider(
     onApertureChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val blurPercent = (((14f - apertureFStop) / 12.6f) * 100f).toInt().coerceIn(0, 100)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xB8141416))
-            .border(0.6.dp, Color(0x33FFFFFF), RoundedCornerShape(18.dp))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .background(Color(0xCC141416))
+            .border(0.7.dp, Color(0x40FFD60A), RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
@@ -175,20 +174,25 @@ private fun DepthControlSlider(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "DEPTH",
+                text = "BACKGROUND BLUR",
                 color = CameraColors.WhiteMuted,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp
+                letterSpacing = 0.8.sp
             )
             Text(
-                text = "f/${String.format("%.1f", apertureFStop)}",
+                text = "f/${String.format("%.1f", apertureFStop)} · $blurPercent%",
                 color = CameraColors.AppleYellow,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = if (apertureFStop <= 2.8f) "SHALLOW" else if (apertureFStop >= 8f) "DEEP" else "BALANCED",
+                text = when {
+                    blurPercent >= 75 -> "STRONG"
+                    blurPercent >= 40 -> "NATURAL"
+                    blurPercent > 0 -> "SUBTLE"
+                    else -> "OFF"
+                },
                 color = CameraColors.WhiteSubtle,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Medium

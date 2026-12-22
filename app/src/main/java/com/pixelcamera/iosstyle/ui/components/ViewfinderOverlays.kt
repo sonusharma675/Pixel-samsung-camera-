@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -343,7 +343,7 @@ fun PanoramaGuideOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowForward,
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                         contentDescription = null,
                         tint = CameraColors.Black,
                         modifier = Modifier.size(18.dp)
@@ -351,6 +351,69 @@ fun PanoramaGuideOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun SuperZoomRadarMinimap(
+    currentZoom: Float,
+    modifier: Modifier = Modifier
+) {
+    val boxFraction = (1f / currentZoom.coerceAtLeast(1f)).coerceIn(0.08f, 0.45f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xAA0A0A0C))
+            .border(0.8.dp, Color(0x55FFFFFF), RoundedCornerShape(10.dp))
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 72.dp, height = 54.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color(0xFF1C1C20))
+                .border(0.5.dp, Color(0x44FFFFFF), RoundedCornerShape(4.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val bw = (size.width * boxFraction).coerceAtLeast(8f)
+                val bh = (size.height * boxFraction).coerceAtLeast(6f)
+                drawRect(
+                    color = CameraColors.AppleYellow,
+                    topLeft = Offset((size.width - bw) / 2f, (size.height - bh) / 2f),
+                    size = Size(bw, bh),
+                    style = Stroke(width = 2.2f)
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = "${currentZoom.roundToInt()}× SUPER ZOOM",
+            color = CameraColors.AppleYellow,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp
+        )
+    }
+}
+
+@Composable
+fun CaptureProcessingPill(label: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xCC121214))
+            .border(0.7.dp, CameraColors.AppleYellow.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            color = CameraColors.AppleYellow,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.4.sp
+        )
     }
 }
 

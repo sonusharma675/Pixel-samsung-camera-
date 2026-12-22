@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
@@ -33,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import com.pixelcamera.iosstyle.R
 import com.pixelcamera.iosstyle.data.AspectRatioMode
 import com.pixelcamera.iosstyle.data.CameraSettings
+import com.pixelcamera.iosstyle.data.SensorProfile
 import com.pixelcamera.iosstyle.data.VideoResolution
 import com.pixelcamera.iosstyle.ui.theme.CameraColors
 
@@ -40,6 +43,7 @@ import com.pixelcamera.iosstyle.ui.theme.CameraColors
 @Composable
 fun CameraSettingsSheet(
     settings: CameraSettings,
+    sensorProfile: SensorProfile,
     onUpdate: ((CameraSettings) -> CameraSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -53,6 +57,7 @@ fun CameraSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
@@ -78,12 +83,83 @@ fun CameraSettingsSheet(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Pixel & Samsung edition · Saves to DCIM/${settings.saveFolderName}",
+                        text = "v1.1.0 · Saves to DCIM/${settings.saveFolderName}",
                         color = CameraColors.WhiteMuted,
                         fontSize = 12.sp
                     )
                 }
             }
+
+            // Detected Camera2 Sensor Hardware Card
+            SettingsSectionLabel("ACTIVE SENSOR HARDWARE")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1E1E22))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = sensorProfile.activeCameraLabel,
+                    color = CameraColors.AppleYellow,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                val resText = when {
+                    sensorProfile.highResMp > sensorProfile.standardMp ->
+                        "Max: ${String.format("%.1f", sensorProfile.highResMp)} MP (${sensorProfile.highResWidth}×${sensorProfile.highResHeight})"
+                    sensorProfile.standardMp > 0f ->
+                        "Max: ${String.format("%.1f", sensorProfile.standardMp)} MP (${sensorProfile.maxJpegWidth}×${sensorProfile.maxJpegHeight})"
+                    else -> "Max available ISP resolution"
+                }
+                Text(text = resText, color = Color.White, fontSize = 12.sp)
+                val optical = buildString {
+                    sensorProfile.aperture?.let { append("f/${String.format("%.1f", it)}  ·  ") }
+                    append(if (sensorProfile.hasOis) "OIS ON" else "EIS")
+                    append("  ·  ${sensorProfile.physicalLensCount} lens${if (sensorProfile.physicalLensCount > 1) "es" else ""}")
+                    append("  ·  HW ${String.format("%.1f", sensorProfile.hardwareMinZoom)}–${String.format("%.0f", sensorProfile.hardwareMaxZoom)}× (100× Super)")
+                }
+                Text(text = optical, color = CameraColors.WhiteMuted, fontSize = 11.sp)
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            SettingsSectionLabel("GOOGLE PHOTOS")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1E1E22))
+            ) {
+                ToggleRow("Open Thumbnail in Google Photos", settings.openInGooglePhotos) { v ->
+                    onUpdate { it.copy(openInGooglePhotos = v) }
+                }
+                SettingsDivider()
+                ToggleRow("Auto-open After Capture", settings.autoOpenAfterCapture) { v ->
+                    onUpdate { it.copy(autoOpenAfterCapture = v) }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            SettingsSectionLabel("PRO QUALITY & SHARPNESS")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1E1E22))
+            ) {
+                ToggleRow("Max Resolution / 50MP Mode", settings.highRes50MpMode) { v ->
+                    onUpdate { it.copy(highRes50MpMode = v) }
+                }
+                SettingsDivider()
+                ToggleRow("Detail Sharpening (Unsharp Mask)", settings.detailSharpening) { v ->
+                    onUpdate { it.copy(detailSharpening = v) }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
 
             SettingsSectionLabel("COMPOSITION")
             Column(
@@ -167,7 +243,8 @@ private fun ToggleRow(title: String, checked: Boolean, onToggle: (Boolean) -> Un
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = title, color = Color.White, fontSize = 15.sp)
+        Text(text = title, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
         Switch(
             checked = checked,
             onCheckedChange = onToggle,
@@ -191,7 +268,7 @@ private fun ChoiceRow(title: String, value: String, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = title, color = Color.White, fontSize = 15.sp)
+        Text(text = title, color = Color.White, fontSize = 14.sp)
         Text(
             text = value,
             color = CameraColors.AppleYellow,

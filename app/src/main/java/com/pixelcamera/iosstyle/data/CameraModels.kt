@@ -36,6 +36,12 @@ enum class VideoResolution(val label: String, val fpsLabel: String) {
     UHD_60("4K", "60")
 }
 
+enum class PhotoQualityMode(val label: String, val shortLabel: String) {
+    PRO_MAX("Maximize Quality", "PRO MAX"),
+    HDR("Auto HDR", "HDR"),
+    NIGHT("Night Vision", "NIGHT")
+}
+
 enum class PortraitLighting(val displayName: String, val badgeLabel: String) {
     NATURAL("Natural Light", "NATURAL LIGHT"),
     STUDIO("Studio Light", "STUDIO LIGHT"),
@@ -48,11 +54,11 @@ enum class PortraitLighting(val displayName: String, val badgeLabel: String) {
 data class PhotographicStylePreset(
     val id: String,
     val name: String,
-    val defaultTone: Float,     // -1.0 (richer/darker) .. +1.0 (brighter/lifted)
-    val defaultColor: Float,    // -1.0 (muted) .. +1.0 (vibrant)
-    val warmth: Float,          // -1.0 (cool) .. +1.0 (warm)
-    val contrastBoost: Float,   // -0.3 .. +0.6
-    val tintMagenta: Float,     // -0.3 .. +0.3
+    val defaultTone: Float,
+    val defaultColor: Float,
+    val warmth: Float,
+    val contrastBoost: Float,
+    val tintMagenta: Float,
     val isMonochrome: Boolean = false
 ) {
     companion object {
@@ -73,8 +79,8 @@ data class PhotographicStylePreset(
 
 data class StyleAdjustment(
     val preset: PhotographicStylePreset = PhotographicStylePreset.ALL.first(),
-    val tone: Float = 0f,    // Y-axis on 2D pad: -1f (bottom / deep shadows) .. +1f (top / bright)
-    val color: Float = 0f    // X-axis on 2D pad: -1f (left / muted) .. +1f (right / vibrant)
+    val tone: Float = 0f,
+    val color: Float = 0f
 ) {
     val isDefault: Boolean
         get() = preset.id == "standard" && kotlin.math.abs(tone) < 0.02f && kotlin.math.abs(color) < 0.02f
@@ -91,6 +97,31 @@ data class FocusPointState(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class SensorProfile(
+    val deviceName: String = "",
+    val activeCameraLabel: String = "Main Sensor",
+    val maxJpegWidth: Int = 0,
+    val maxJpegHeight: Int = 0,
+    val highResWidth: Int = 0,
+    val highResHeight: Int = 0,
+    val aperture: Float? = null,
+    val focalLengthMm: Float? = null,
+    val hardwareMinZoom: Float = 1f,
+    val hardwareMaxZoom: Float = 10f,
+    val hasOis: Boolean = false,
+    val hasUltraHighRes: Boolean = false,
+    val physicalLensCount: Int = 1,
+    val supportsHdrExtension: Boolean = false,
+    val supportsNightExtension: Boolean = false,
+    val supportsBokehExtension: Boolean = false,
+    val isMotorolaSignature: Boolean = false
+) {
+    val standardMp: Float
+        get() = if (maxJpegWidth > 0 && maxJpegHeight > 0) (maxJpegWidth * maxJpegHeight) / 1_000_000f else 0f
+    val highResMp: Float
+        get() = if (highResWidth > 0 && highResHeight > 0) (highResWidth * highResHeight) / 1_000_000f else 0f
+}
+
 data class CameraSettings(
     val showGrid: Boolean = true,
     val showLevel: Boolean = true,
@@ -98,6 +129,10 @@ data class CameraSettings(
     val shutterSound: Boolean = true,
     val preserveSettings: Boolean = true,
     val livePhotoEnabled: Boolean = false,
+    val openInGooglePhotos: Boolean = true,
+    val autoOpenAfterCapture: Boolean = true,
+    val highRes50MpMode: Boolean = true,
+    val detailSharpening: Boolean = true,
     val videoResolution: VideoResolution = VideoResolution.UHD_60,
     val defaultAspectRatio: AspectRatioMode = AspectRatioMode.RATIO_4_3,
     val saveFolderName: String = "AppleStyleCamera"
@@ -119,6 +154,6 @@ data class MediaItem(
 data class PanoramaState(
     val isCapturing: Boolean = false,
     val frameCount: Int = 0,
-    val progress: Float = 0f, // 0f..1f
+    val progress: Float = 0f,
     val statusMessage: String = "Move slowly in one direction"
 )

@@ -3,12 +3,16 @@ package com.pixelcamera.iosstyle.camera
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
-import androidx.camera.core.AspectRatio
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -18,6 +22,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -35,6 +40,8 @@ import com.pixelcamera.iosstyle.data.AspectRatioMode
 import com.pixelcamera.iosstyle.data.CameraMode
 import com.pixelcamera.iosstyle.data.FlashMode
 import com.pixelcamera.iosstyle.data.MediaRepository
+import com.pixelcamera.iosstyle.data.PhotoQualityMode
+import com.pixelcamera.iosstyle.data.SensorProfile
 import com.pixelcamera.iosstyle.data.VideoResolution
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.nio.ByteBuffer
@@ -48,6 +55,10 @@ import kotlin.coroutines.resumeWithException
 
 class CameraController(private val context: Context) {
 
+    companion object {
+        const val SUPER_ZOOM_MAX = 100f
+    }
+
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
     private var activeCamera: Camera? = null
@@ -57,15 +68,21 @@ class CameraController(private val context: Context) {
     private var activeRecording: Recording? = null
     private val captureExecutor = Executors.newSingleThreadExecutor()
 
-    var minZoomRatio: Float = 1f
+    var hardwareMinZoom: Float = 1f
         private set
-    var maxZoomRatio: Float = 8f
+    var hardwareMaxZoom: Float = 10f
         private set
     var exposureRange: Range<Int> = Range(0, 0)
         private set
-    var availableZoomPresets: List<Float> = listOf(1f, 2f)
+    var availableZoomPresets: List<Float> = listOf(0.5f, 1f, 2f, 3f, 10f, 30f, 100f)
         private set
     var isBokehExtensionSupported: Boolean = false
+        private set
+    var isHdrExtensionSupported: Boolean = false
+        private set
+    var isNightExtensionSupported: Boolean = false
+        private set
+    var currentSensorProfile: SensorProfile = SensorProfile()
         private set
 
     fun initialize(onReady: () -> Unit, onError: (Throwable) -> Unit) {
@@ -85,6 +102,7 @@ class CameraController(private val context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
     fun bind(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
@@ -93,8 +111,11 @@ class CameraController(private val context: Context) {
         aspectRatioMode: AspectRatioMode,
         flashMode: FlashMode,
         videoResolution: VideoResolution,
-        onZoomStateUpdated: (min: Float, max: Float, current: Float, presets: List<Float>) -> Unit,
+        photoQualityMode: PhotoQualityMode,
+        highRes50MpMode: Boolean,
+        onZoomStateUpdated: (min: Float, maxHardware: Float, current: Float, presets: List<Float>) -> Unit,
         onExposureRangeUpdated: (Range<Int>) -> Unit,
+        onSensorProfileUpdated: (SensorProfile) -> Unit,
         onError: (Throwable) -> Unit
     ) {
         val provider = cameraProvider ?: return
@@ -105,25 +126,48 @@ class CameraController(private val context: Context) {
                 .requireLensFacing(lensFacing)
                 .build()
 
-            // Try real Pixel/Samsung hardware Bokeh extension in Portrait mode when available
             val extManager = extensionsManager
             isBokehExtensionSupported = extManager?.isExtensionAvailable(baseSelector, ExtensionMode.BOKEH) == true
-            val selector = if (mode == CameraMode.PORTRAIT && isBokehExtensionSupported && extManager != null) {
-                extManager.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.BOKEH)
-            } else {
-                baseSelector
+            isHdrExtensionSupported = extManager?.isExtensionAvailable(baseSelector, ExtensionMode.HDR) == true
+            isNightExtensionSupported = extManager?.isExtensionAvailable(baseSelector, ExtensionMode.NIGHT) == true
+
+            // Only engage vendor CameraX Extensions when explicitly selected or in Portrait Bokeh.
+            // Regular Photo PRO_MAX uses direct Camera2 MAXIMIZE_QUALITY + full-res ISP controls
+            // to pull peak sharpness out of Sony LYT-828 & LYT-600.
+            val selector = when {
+                mode == CameraMode.PORTRAIT && isBokehExtensionSupported && extManager != null -> {
+                    extManager.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.BOKEH)
+                }
+                (mode == CameraMode.PHOTO || mode == CameraMode.SELFIE) &&
+                    photoQualityMode == PhotoQualityMode.HDR &&
+                    isHdrExtensionSupported && extManager != null -> {
+                    extManager.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR)
+                }
+                (mode == CameraMode.PHOTO || mode == CameraMode.SELFIE) &&
+                    photoQualityMode == PhotoQualityMode.NIGHT &&
+                    isNightExtensionSupported && extManager != null -> {
+                    extManager.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.NIGHT)
+                }
+                else -> baseSelector
             }
 
             val aspectStrategy = when (aspectRatioMode) {
                 AspectRatioMode.RATIO_16_9 -> AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
                 else -> AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
             }
-            val resSelector = ResolutionSelector.Builder()
+
+            // Pick the ABSOLUTE HIGHEST available sensor resolution so zooming into captured photos stays sharp!
+            val captureResSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(aspectStrategy)
+                .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                .build()
+
+            val previewResSelector = ResolutionSelector.Builder()
                 .setAspectRatioStrategy(aspectStrategy)
                 .build()
 
             val previewUseCase = Preview.Builder()
-                .setResolutionSelector(resSelector)
+                .setResolutionSelector(previewResSelector)
                 .build()
                 .also { it.surfaceProvider = previewView.surfaceProvider }
             preview = previewUseCase
@@ -134,14 +178,124 @@ class CameraController(private val context: Context) {
                 FlashMode.ON -> ImageCapture.FLASH_MODE_ON
             }
 
-            val imageCaptureUseCase = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            val imageCaptureBuilder = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setJpegQuality(100)
                 .setFlashMode(cameraXFlash)
-                .setResolutionSelector(resSelector)
-                .build()
+                .setResolutionSelector(captureResSelector)
+
+            // Apply peak-quality Camera2 ISP pipeline hints for Sony LYT-828 / LYT-600 / LYT-500
+            val usingExtension = selector !== baseSelector
+            if (!usingExtension) {
+                val extender = Camera2Interop.Extender(imageCaptureBuilder)
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_MODE,
+                    CaptureRequest.CONTROL_MODE_AUTO
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.EDGE_MODE,
+                    CaptureRequest.EDGE_MODE_HIGH_QUALITY
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.HOT_PIXEL_MODE,
+                    CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.SHADING_MODE,
+                    CaptureRequest.SHADING_MODE_HIGH_QUALITY
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.TONEMAP_MODE,
+                    CaptureRequest.TONEMAP_MODE_HIGH_QUALITY
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.JPEG_QUALITY,
+                    100.toByte()
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && highRes50MpMode) {
+                    runCatching {
+                        extender.setCaptureRequestOption(
+                            CaptureRequest.SENSOR_PIXEL_MODE,
+                            CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+                        )
+                    }
+                }
+            }
+
+            val imageCaptureUseCase = imageCaptureBuilder.build()
             imageCapture = imageCaptureUseCase
 
-            val camera = if (mode == CameraMode.VIDEO) {
+            val camera = bindUseCasesSafely(
+                provider = provider,
+                lifecycleOwner = lifecycleOwner,
+                selector = selector,
+                fallbackSelector = baseSelector,
+                mode = mode,
+                videoResolution = videoResolution,
+                previewUseCase = previewUseCase,
+                imageCaptureUseCase = imageCaptureUseCase,
+                aspectStrategy = aspectStrategy,
+                cameraXFlash = cameraXFlash
+            )
+
+            activeCamera = camera
+            applyTorchForVideo(mode, flashMode)
+
+            val zState = camera.cameraInfo.zoomState.value
+            hardwareMinZoom = (zState?.minZoomRatio ?: 1f).coerceAtLeast(0.5f)
+            hardwareMaxZoom = (zState?.maxZoomRatio ?: 10f).coerceAtLeast(2f)
+            val currentZoom = zState?.zoomRatio ?: 1f
+
+            // Inspect physical Camera2 hardware details for Motorola Signature / Pixel / Samsung
+            val cameraId = runCatching { Camera2CameraInfo.from(camera.cameraInfo).cameraId }.getOrNull()
+            if (cameraId != null) {
+                currentSensorProfile = CameraHardwareInfo.inspectCamera(
+                    context = context,
+                    cameraId = cameraId,
+                    lensFacing = lensFacing,
+                    supportsHdrExt = isHdrExtensionSupported,
+                    supportsNightExt = isNightExtensionSupported,
+                    supportsBokehExt = isBokehExtensionSupported
+                )
+                onSensorProfileUpdated(currentSensorProfile)
+            }
+
+            availableZoomPresets = buildZoomPresets(hardwareMinZoom, lensFacing)
+            onZoomStateUpdated(hardwareMinZoom, hardwareMaxZoom, currentZoom, availableZoomPresets)
+
+            exposureRange = camera.cameraInfo.exposureState.exposureCompensationRange
+            onExposureRangeUpdated(exposureRange)
+        } catch (t: Throwable) {
+            onError(t)
+        }
+    }
+
+    private fun bindUseCasesSafely(
+        provider: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        selector: CameraSelector,
+        fallbackSelector: CameraSelector,
+        mode: CameraMode,
+        videoResolution: VideoResolution,
+        previewUseCase: Preview,
+        imageCaptureUseCase: ImageCapture,
+        aspectStrategy: AspectRatioStrategy,
+        cameraXFlash: Int
+    ): Camera {
+        return try {
+            if (mode == CameraMode.VIDEO) {
                 val quality = when (videoResolution) {
                     VideoResolution.UHD_60, VideoResolution.UHD_30 -> Quality.UHD
                     VideoResolution.FHD_60, VideoResolution.FHD_30 -> Quality.FHD
@@ -156,40 +310,51 @@ class CameraController(private val context: Context) {
                 videoCapture = null
                 provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, imageCaptureUseCase)
             }
-
-            activeCamera = camera
-            applyTorchForVideo(mode, flashMode)
-
-            val zState = camera.cameraInfo.zoomState.value
-            minZoomRatio = (zState?.minZoomRatio ?: 1f).coerceAtLeast(0.5f)
-            maxZoomRatio = (zState?.maxZoomRatio ?: 8f).coerceAtLeast(2f)
-            val currentZoom = zState?.zoomRatio ?: 1f
-            availableZoomPresets = buildZoomPresets(minZoomRatio, maxZoomRatio, lensFacing)
-            onZoomStateUpdated(minZoomRatio, maxZoomRatio, currentZoom, availableZoomPresets)
-
-            exposureRange = camera.cameraInfo.exposureState.exposureCompensationRange
-            onExposureRangeUpdated(exposureRange)
-        } catch (t: Throwable) {
-            onError(t)
+        } catch (_: Throwable) {
+            // Safe fallback without Camera2 MAX_RESOLUTION / extension if HAL rejects combo
+            provider.unbindAll()
+            val safeCapture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setJpegQuality(100)
+                .setFlashMode(cameraXFlash)
+                .setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(aspectStrategy)
+                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                        .build()
+                )
+                .build()
+            imageCapture = safeCapture
+            videoCapture = null
+            provider.bindToLifecycle(lifecycleOwner, fallbackSelector, previewUseCase, safeCapture)
         }
     }
 
-    private fun buildZoomPresets(min: Float, max: Float, lensFacing: Int): List<Float> {
+    private fun buildZoomPresets(min: Float, lensFacing: Int): List<Float> {
         if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
-            return if (min <= 0.85f) listOf(0.8f, 1f) else listOf(1f)
+            return if (min <= 0.85f) listOf(0.8f, 1f, 2f) else listOf(1f, 2f)
         }
         val list = mutableListOf<Float>()
         if (min <= 0.72f) list.add(0.5f)
         list.add(1f)
-        if (max >= 2f) list.add(2f)
-        if (max >= 5f) list.add(5f)
+        list.add(2f)
+        list.add(3f) // Native Sony LYT-600 3x periscope optical lens on Motorola Signature!
+        list.add(10f)
+        list.add(30f)
+        list.add(100f) // Hybrid 100x Super Zoom
         return list
     }
 
-    fun setZoomRatio(ratio: Float) {
-        val cam = activeCamera ?: return
-        val clamped = ratio.coerceIn(minZoomRatio, maxZoomRatio)
-        cam.cameraControl.setZoomRatio(clamped)
+    /**
+     * Applies hybrid 100x zoom: drives real optical/logical CameraX lenses up to hardwareMaxZoom,
+     * and returns any extra digital zoom factor (1.0f .. 100f / hardwareMaxZoom) to apply via
+     * high-precision preview scaling & full-resolution crop + unsharp mask on capture!
+     */
+    fun applyZoom(targetZoom: Float): Float {
+        val clampedTarget = targetZoom.coerceIn(hardwareMinZoom, SUPER_ZOOM_MAX)
+        val hwTarget = clampedTarget.coerceAtMost(hardwareMaxZoom)
+        activeCamera?.cameraControl?.setZoomRatio(hwTarget)
+        return (clampedTarget / hwTarget).coerceAtLeast(1f)
     }
 
     fun setFlashMode(mode: CameraMode, flashMode: FlashMode) {
