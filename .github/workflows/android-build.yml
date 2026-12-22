@@ -1,0 +1,52 @@
+name: Android Build & Test
+
+on:
+  push:
+    branches: [ main, feat/** ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Run unit tests & build debug APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Prepare versioned APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk LumiereCamera-${{ github.ref_name }}.apk
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumiereCamera-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "LumiereCamera-${GITHUB_REF_NAME}.apk" \
+            --prerelease \
+            --title "Lumière Camera ${GITHUB_REF_NAME} (Motorola Signature 5G)" \
+            --notes "Direct one-tap APK download for **Motorola Signature 5G** (Snapdragon 8 Gen 5, Android 16, quad 50MP Sony LYTIA system) with automatic Camera2 fallback for Pixel, Samsung Galaxy, and Android 10–16+ devices. Tap the APK below on your phone and allow **Install unknown apps** when prompted."
