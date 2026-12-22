@@ -17,6 +17,7 @@ import com.lumiere.camera.camera.device.CapturedMedia
 import com.lumiere.camera.camera.device.DeviceDiagnostics
 import com.lumiere.camera.camera.device.DeviceProfile
 import com.lumiere.camera.camera.device.FlashMode
+import com.lumiere.camera.camera.device.HdrModeOption
 import com.lumiere.camera.camera.device.JpegQualityOption
 import com.lumiere.camera.camera.device.LensRole
 import com.lumiere.camera.camera.device.ManualSettings
@@ -380,7 +381,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setMirrorFrontCamera(mirror: Boolean) = updateSettings { it.copy(mirrorFrontCamera = mirror) }
-    fun setSmartHdrEnabled(enabled: Boolean) = updateSettings { it.copy(smartHdrEnabled = enabled) }
+    fun setHdrMode(mode: HdrModeOption) = updateSettings { it.copy(hdrMode = mode) }
     fun setHighDetailCapture(enabled: Boolean) = updateSettings { it.copy(highDetailCapture = enabled) }
     fun setJpegQuality(quality: JpegQualityOption) = updateSettings { it.copy(jpegQuality = quality) }
     fun setSharpnessProfile(profile: SharpnessProfile) = updateSettings { it.copy(sharpnessProfile = profile) }

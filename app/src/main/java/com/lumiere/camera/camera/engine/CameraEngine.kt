@@ -646,6 +646,7 @@ class CameraEngine(
     }
 
     private fun applyStillIspQuality(builder: CaptureRequest.Builder) {
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
         builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
         builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
         builder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
@@ -699,7 +700,9 @@ class CameraEngine(
                 }
 
                 CameraMode.PHOTO -> {
-                    if (!cameraSettings.smartHdrEnabled) {
+                    if (cameraSettings.hdrMode != com.lumiere.camera.camera.device.HdrModeOption.BRACKET_3F) {
+                        // Default AUTO_ISP & OFF use the phone's full hardware Snapdragon MFNR + HDR ZSL pipeline
+                        // without AE_MODE_OFF artifacts or misaligned software ghosting.
                         expectedBurstCount = 1
                         pendingSingleCapture = true
                         val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -713,46 +716,26 @@ class CameraEngine(
                         return@post
                     }
 
-                    // True per-frame exposure bracketing using locked ISO + exact SENSOR_EXPOSURE_TIME
-                    // avoids Snapdragon AE convergence lag that caused blurred/identical HDR frames.
-                    val canExactBracket = lens.supportsManualSensor && flashMode == FlashMode.OFF && latestExposureNs > 0L
-                    expectedBurstCount = 3
-                    burstLabel = "Smart HDR"
+                    // Optional 3-frame bracket mode (for extreme backlit high-contrast scenes on steady grip)
+                    val evOffsets = listOf(
+                        (currentEvIndex - (1.5f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper),
+                        currentEvIndex,
+                        (currentEvIndex + (1.0f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper)
+                    )
+                    expectedBurstCount = evOffsets.size
+                    burstLabel = "Smart HDR 3F"
                     burstIsNight = false
                     pendingSingleCapture = false
-                    scope.launch { callbacks.onCaptureProgress(0, 3, burstLabel) }
+                    scope.launch { callbacks.onCaptureProgress(0, evOffsets.size, burstLabel) }
 
-                    val requests = if (canExactBracket) {
-                        val baseExp = latestExposureNs.coerceIn(125_000L, 66_000_000L)
-                        val lockedIso = latestIso.coerceIn(lens.isoMin, lens.isoMax)
-                        val mults = listOf(0.42, 1.0, 2.0)
-                        mults.map { m ->
-                            val targetExp = (baseExp * m).toLong().coerceIn(lens.exposureMinNs, lens.exposureMaxNs.coerceAtMost(80_000_000L))
-                            camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                                addTarget(jReader.surface)
-                                configureCommonControls(this, lens, isRecordingMode = false)
-                                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-                                set(CaptureRequest.SENSOR_SENSITIVITY, lockedIso)
-                                set(CaptureRequest.SENSOR_EXPOSURE_TIME, targetExp)
-                                applyStillIspQuality(this)
-                                set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
-                            }.build()
-                        }
-                    } else {
-                        val evOffsets = listOf(
-                            (currentEvIndex - (1.5f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper),
-                            currentEvIndex,
-                            (currentEvIndex + (1.0f / evStepFloat).roundToInt()).coerceIn(evRange.lower, evRange.upper)
-                        )
-                        evOffsets.map { ev ->
-                            camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                                addTarget(jReader.surface)
-                                configureCommonControls(this, lens, isRecordingMode = false)
-                                set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
-                                applyStillIspQuality(this)
-                                set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
-                            }.build()
-                        }
+                    val requests = evOffsets.map { ev ->
+                        camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(jReader.surface)
+                            configureCommonControls(this, lens, isRecordingMode = false)
+                            set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
+                            applyStillIspQuality(this)
+                            set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens))
+                        }.build()
                     }
                     runCatching { session.captureBurst(requests, stillCaptureCallback, backgroundHandler) }
                         .onFailure { callbacks.onError("Capture failed: ${it.message}") }
@@ -786,6 +769,10 @@ class CameraEngine(
             lastCaptureResult = result
             result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { latestIso = it }
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { latestExposureNs = it }
+            val stillFaces = extractNormalizedFaces(result)
+            if (stillFaces.isNotEmpty()) {
+                latestDetectedFaces = stillFaces
+            }
             maybeSavePendingRaw()
         }
 
@@ -833,7 +820,8 @@ class CameraEngine(
                         focusPointNormalized = latestFocusPoint,
                         fStop = activePortraitFStop,
                         params = styleParams,
-                        skinProtection = deviceProfile.skinProtectionStrength
+                        skinProtection = deviceProfile.skinProtectionStrength,
+                        sharpenStrength = sharpStrength
                     )
                 } else {
                     ImageProcessor.applyPhotographicStyle(

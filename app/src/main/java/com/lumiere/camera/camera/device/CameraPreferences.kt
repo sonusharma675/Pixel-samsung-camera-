@@ -3,9 +3,9 @@ package com.lumiere.camera.camera.device
 import android.content.Context
 
 enum class SharpnessProfile(val label: String, val strength: Float) {
-    NATURAL("Natural", 0.14f),
-    BALANCED("Balanced", 0.24f),
-    CRISP("Crisp", 0.36f)
+    NATURAL("Natural", 0.12f),
+    BALANCED("Balanced", 0.20f),
+    CRISP("Crisp", 0.32f)
 }
 
 enum class JpegQualityOption(val label: String, val quality: Int) {
@@ -14,10 +14,16 @@ enum class JpegQualityOption(val label: String, val quality: Int) {
     Q100("100%", 100)
 }
 
+enum class HdrModeOption(val label: String) {
+    AUTO_ISP("ISP"),
+    BRACKET_3F("3-Frame"),
+    OFF("Off")
+}
+
 data class CameraSettings(
     val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
     val mirrorFrontCamera: Boolean = true,
-    val smartHdrEnabled: Boolean = true,
+    val hdrMode: HdrModeOption = HdrModeOption.AUTO_ISP,
     val highDetailCapture: Boolean = false,
     val jpegQuality: JpegQualityOption = JpegQualityOption.Q98,
     val sharpnessProfile: SharpnessProfile = SharpnessProfile.BALANCED,
@@ -25,7 +31,9 @@ data class CameraSettings(
     val showGrid: Boolean = true,
     val showLevel: Boolean = true,
     val timerOption: TimerOption = TimerOption.OFF
-)
+) {
+    val smartHdrEnabled: Boolean get() = hdrMode != HdrModeOption.OFF
+}
 
 /**
  * Lightweight SharedPreferences persistence for Camera Settings.
@@ -37,6 +45,9 @@ class CameraPreferences(context: Context) {
         val ratio = runCatching {
             AspectRatioOption.valueOf(prefs.getString("aspect_ratio", AspectRatioOption.RATIO_4_3.name)!!)
         }.getOrDefault(AspectRatioOption.RATIO_4_3)
+        val hdr = runCatching {
+            HdrModeOption.valueOf(prefs.getString("hdr_mode", HdrModeOption.AUTO_ISP.name)!!)
+        }.getOrDefault(HdrModeOption.AUTO_ISP)
         val jpegQ = runCatching {
             JpegQualityOption.valueOf(prefs.getString("jpeg_quality", JpegQualityOption.Q98.name)!!)
         }.getOrDefault(JpegQualityOption.Q98)
@@ -50,7 +61,7 @@ class CameraPreferences(context: Context) {
         return CameraSettings(
             aspectRatio = ratio,
             mirrorFrontCamera = prefs.getBoolean("mirror_front", true),
-            smartHdrEnabled = prefs.getBoolean("smart_hdr", true),
+            hdrMode = hdr,
             highDetailCapture = prefs.getBoolean("high_detail", false),
             jpegQuality = jpegQ,
             sharpnessProfile = sharp,
@@ -65,7 +76,7 @@ class CameraPreferences(context: Context) {
         prefs.edit()
             .putString("aspect_ratio", settings.aspectRatio.name)
             .putBoolean("mirror_front", settings.mirrorFrontCamera)
-            .putBoolean("smart_hdr", settings.smartHdrEnabled)
+            .putString("hdr_mode", settings.hdrMode.name)
             .putBoolean("high_detail", settings.highDetailCapture)
             .putString("jpeg_quality", settings.jpegQuality.name)
             .putString("sharpness", settings.sharpnessProfile.name)

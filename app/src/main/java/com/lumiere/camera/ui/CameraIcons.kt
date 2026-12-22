@@ -204,22 +204,32 @@ fun ChevronIcon(expanded: Boolean, tint: Color = Color.White, size: Dp = 18.dp) 
 fun SettingsIcon(tint: Color = Color.White, size: Dp = 20.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
-        val innerR = this.size.minDimension * 0.16f
-        val midR = this.size.minDimension * 0.30f
-        val toothIn = this.size.minDimension * 0.32f
-        val toothOut = this.size.minDimension * 0.45f
-        val sw = 1.8.dp.toPx()
-        drawCircle(tint, innerR, c, style = Stroke(sw))
-        drawCircle(tint, midR, c, style = Stroke(sw))
-        for (i in 0 until 8) {
-            val angle = i * (PI / 4.0)
-            drawLine(
-                color = tint,
-                start = Offset(c.x + (cos(angle) * toothIn).toFloat(), c.y + (sin(angle) * toothIn).toFloat()),
-                end = Offset(c.x + (cos(angle) * toothOut).toFloat(), c.y + (sin(angle) * toothOut).toFloat()),
-                strokeWidth = 2.2.dp.toPx(),
-                cap = StrokeCap.Round
-            )
+        val rBase = this.size.minDimension * 0.34f
+        val rTooth = this.size.minDimension * 0.46f
+        val rHole = this.size.minDimension * 0.16f
+        val gear = Path()
+        val teeth = 8
+        for (i in 0 until teeth) {
+            val a0 = (i * 2.0 * PI) / teeth - 0.18
+            val a1 = (i * 2.0 * PI) / teeth - 0.10
+            val a2 = (i * 2.0 * PI) / teeth + 0.10
+            val a3 = (i * 2.0 * PI) / teeth + 0.18
+            val p0 = Offset(c.x + (cos(a0) * rBase).toFloat(), c.y + (sin(a0) * rBase).toFloat())
+            val p1 = Offset(c.x + (cos(a1) * rTooth).toFloat(), c.y + (sin(a1) * rTooth).toFloat())
+            val p2 = Offset(c.x + (cos(a2) * rTooth).toFloat(), c.y + (sin(a2) * rTooth).toFloat())
+            val p3 = Offset(c.x + (cos(a3) * rBase).toFloat(), c.y + (sin(a3) * rBase).toFloat())
+            if (i == 0) gear.moveTo(p0.x, p0.y) else gear.lineTo(p0.x, p0.y)
+            gear.lineTo(p1.x, p1.y)
+            gear.lineTo(p2.x, p2.y)
+            gear.lineTo(p3.x, p3.y)
         }
+        gear.close()
+        val hole = Path().apply {
+            addOval(androidx.compose.ui.geometry.Rect(c.x - rHole, c.y - rHole, c.x + rHole, c.y + rHole))
+        }
+        val finalGear = Path().apply {
+            op(gear, hole, androidx.compose.ui.graphics.PathOperation.Difference)
+        }
+        drawPath(finalGear, tint)
     }
 }

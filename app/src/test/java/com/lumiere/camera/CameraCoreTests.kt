@@ -102,4 +102,14 @@ class CameraCoreTests {
         assertEquals("+0.7", ColorPipelineMath.formatEv(0.7f))
         assertEquals("-1.3", ColorPipelineMath.formatEv(-1.3f))
     }
+
+    @Test
+    fun aspectRatioPortraitValuesAndDefaultsAreExact() {
+        assertEquals(0.75f, com.lumiere.camera.camera.device.AspectRatioOption.RATIO_4_3.portraitAspectRatio(), 0.001f)
+        assertEquals(9f / 16f, com.lumiere.camera.camera.device.AspectRatioOption.RATIO_16_9.portraitAspectRatio(), 0.001f)
+        assertEquals(1.0f, com.lumiere.camera.camera.device.AspectRatioOption.RATIO_1_1.portraitAspectRatio(), 0.001f)
+        val defaults = com.lumiere.camera.camera.device.CameraSettings()
+        assertEquals(com.lumiere.camera.camera.device.HdrModeOption.AUTO_ISP, defaults.hdrMode)
+        assertTrue(defaults.mirrorFrontCamera)
+    }
 }

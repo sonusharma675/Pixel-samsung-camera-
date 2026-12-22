@@ -100,31 +100,34 @@ fun CameraScreen(viewModel: CameraViewModel) {
             .safeDrawingPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // --- TOP COMPACT CONTROL BAR ---
+            // --- TOP CONTROL BAR (spacious, punch-hole safe, Settings gear always visible) ---
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(54.dp)
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Flash toggle
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                // Left: Flash circular pill
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .size(38.dp)
                         .clip(CircleShape)
+                        .background(GlassPillBg)
+                        .border(0.6.dp, GlassPillBorder, CircleShape)
                         .clickable { viewModel.cycleFlashMode() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    FlashIcon(state.flashMode, size = 19.dp)
-                    if (state.flashMode == FlashMode.AUTO) {
-                        Spacer(Modifier.width(2.dp))
-                        Text("A", color = CameraYellow, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FlashIcon(state.flashMode, size = 18.dp)
+                        if (state.flashMode == FlashMode.AUTO) {
+                            Text("A", color = CameraYellow, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
-                // Dynamic center badge (Recording Timer / Night Mode suggestion / Video quality)
+                // Center: Recording Timer / Video Quality / Night / Tappable Aspect Ratio pill
                 when {
                     state.isRecording -> {
                         val m = state.recordingSeconds / 60
@@ -132,9 +135,9 @@ fun CameraScreen(viewModel: CameraViewModel) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(CameraRed)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = "%02d:%02d".format(m, s),
@@ -157,7 +160,7 @@ fun CameraScreen(viewModel: CameraViewModel) {
                                     .background(GlassPillBg)
                                     .border(0.6.dp, GlassPillBorder, CircleShape)
                                     .clickable { viewModel.cycleVideoQuality() }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
                             )
                             if (state.activeLens?.supportsHdr10BitVideo == true) {
                                 Text(
@@ -166,128 +169,87 @@ fun CameraScreen(viewModel: CameraViewModel) {
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(5.dp))
                                         .background(if (state.hdr10BitEnabled) CameraYellow else GlassPillBg)
                                         .clickable { viewModel.toggleHdr10BitVideo() }
-                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                 )
                             }
                         }
                     }
-                    state.mode == CameraMode.NIGHT || state.isNightSuggested -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (state.mode == CameraMode.NIGHT) CameraYellow.copy(alpha = 0.22f) else GlassPillBg)
-                                .border(0.7.dp, if (state.mode == CameraMode.NIGHT) CameraYellow else GlassPillBorder, CircleShape)
-                                .clickable {
-                                    if (state.mode != CameraMode.NIGHT) viewModel.selectMode(CameraMode.NIGHT)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            MoonIcon(active = true, size = 14.dp)
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "${state.nightFrameEstimate}f",
-                                color = CameraYellow,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                     else -> {
-                        // Subtle device badge
-                        Text(
-                            text = if (state.styleConfig.isCustomized) state.styleConfig.preset.shortLabel.uppercase()
-                            else "SMART HDR",
-                            color = if (state.styleConfig.isCustomized) CameraYellow else Color.White.copy(alpha = 0.55f),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.sp
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            // Tappable Aspect Ratio pill (4:3 · 16:9 · 1:1)
+                            Text(
+                                text = state.aspectRatio.label,
+                                color = if (state.aspectRatio.label != "4:3") CameraYellow else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(GlassPillBg)
+                                    .border(0.8.dp, if (state.aspectRatio.label != "4:3") CameraYellow else GlassPillBorder, CircleShape)
+                                    .clickable { viewModel.cycleAspectRatio() }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            if (state.mode == CameraMode.NIGHT || state.isNightSuggested) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (state.mode == CameraMode.NIGHT) CameraYellow.copy(alpha = 0.22f) else GlassPillBg)
+                                        .border(0.7.dp, CameraYellow.copy(alpha = 0.75f), CircleShape)
+                                        .clickable {
+                                            if (state.mode != CameraMode.NIGHT) viewModel.selectMode(CameraMode.NIGHT)
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    MoonIcon(active = true, size = 13.dp)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("${state.nightFrameEstimate}f", color = CameraYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Right cluster: Aspect Ratio pill + Styles + Settings gear + Quick drawer
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (state.mode != CameraMode.VIDEO) {
-                        Text(
-                            text = state.aspectRatio.label,
-                            color = if (state.aspectRatio.label != "4:3") CameraYellow else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(GlassPillBg)
-                                .border(0.6.dp, GlassPillBorder, CircleShape)
-                                .clickable { viewModel.cycleAspectRatio() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
+                // Right: Styles + Prominent Settings Gear button
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
+                            .size(38.dp)
                             .clip(CircleShape)
+                            .background(if (state.showStylesSheet || state.styleConfig.isCustomized) CameraYellow.copy(alpha = 0.22f) else GlassPillBg)
+                            .border(0.6.dp, if (state.showStylesSheet || state.styleConfig.isCustomized) CameraYellow else GlassPillBorder, CircleShape)
                             .clickable { viewModel.toggleStylesSheet() }
-                            .padding(5.dp)
                     ) {
                         StylesIcon(active = state.showStylesSheet || state.styleConfig.isCustomized, size = 18.dp)
                     }
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
+                            .size(38.dp)
                             .clip(CircleShape)
+                            .background(if (state.showSettingsSheet) CameraYellow else GlassPillBg)
+                            .border(0.8.dp, if (state.showSettingsSheet) CameraYellow else Color.White.copy(alpha = 0.4f), CircleShape)
                             .clickable { viewModel.setSettingsSheetVisible(true) }
-                            .padding(5.dp)
                     ) {
-                        SettingsIcon(tint = if (state.showSettingsSheet) CameraYellow else Color.White, size = 19.dp)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x662C2C2E))
-                            .clickable { viewModel.toggleDrawer() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ChevronIcon(expanded = state.showDrawer, size = 15.dp)
+                        SettingsIcon(tint = if (state.showSettingsSheet) Color.Black else Color.White, size = 20.dp)
                     }
                 }
             }
 
-            // --- COLLAPSIBLE QUICK SETTINGS DRAWER ---
-            AnimatedVisibility(visible = state.showDrawer) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xE60A0A0C))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DrawerChip(state.aspectRatio.label, state.aspectRatio.label != "4:3") { viewModel.cycleAspectRatio() }
-                    DrawerChip(if (state.timerOption.seconds == 0) "Timer" else state.timerOption.label, state.timerOption.seconds > 0) { viewModel.cycleTimer() }
-                    Box(modifier = Modifier.clickable { viewModel.toggleGrid() }.padding(6.dp)) {
-                        GridIcon(active = state.showGrid, size = 18.dp)
-                    }
-                    DrawerChip("Level", state.showLevel) { viewModel.toggleLevel() }
-                    Box(modifier = Modifier.clickable { viewModel.setSettingsSheetVisible(true) }.padding(6.dp)) {
-                        SettingsIcon(tint = CameraYellow, size = 18.dp)
-                    }
-                    Box(modifier = Modifier.clickable { viewModel.setDeviceSheetVisible(true) }.padding(6.dp)) {
-                        InfoIcon(tint = Color.White, size = 18.dp)
-                    }
-                }
-            }
-
-            // --- VIEWFINDER ---
+            // --- VIEWFINDER (TextureView strictly respects 3:4, 9:16, and 1:1!) ---
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
+                // CRITICAL FIX: portraitAspectRatio() already returns width/height (0.75 for 4:3, 0.5625 for 16:9, 1.0 for 1:1)!
                 val frameRatio = if (state.mode == CameraMode.VIDEO) 9f / 16f else {
-                    1f / state.aspectRatio.portraitAspectRatio()
+                    state.aspectRatio.portraitAspectRatio()
                 }
                 val density = LocalDensity.current
                 val availW = maxWidth
@@ -305,7 +267,7 @@ fun CameraScreen(viewModel: CameraViewModel) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .size(width = fitW, height = fitH)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(Color.Black)
                         .pointerInput(state.mode) {
                             detectTransformGestures { _, _, zoom, _ ->
@@ -359,6 +321,26 @@ fun CameraScreen(viewModel: CameraViewModel) {
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(10.dp)
+                        )
+                    }
+
+                    // Portrait Mode bokeh lock indicator
+                    if (state.mode == CameraMode.PORTRAIT) {
+                        val faceLocked = state.detectedFaces.isNotEmpty()
+                        Text(
+                            text = if (faceLocked) "FACE LOCKED · ƒ/${"%.1f".format(state.portraitFStop)}"
+                            else "TAP SUBJECT · ƒ/${"%.1f".format(state.portraitFStop)}",
+                            color = if (faceLocked) Color.Black else CameraYellow,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .clip(CircleShape)
+                                .background(if (faceLocked) CameraYellow else Color(0xBB000000))
+                                .border(0.8.dp, CameraYellow.copy(alpha = 0.8f), CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
 
@@ -624,7 +606,7 @@ fun CameraScreen(viewModel: CameraViewModel) {
                 deviceName = state.deviceProfile.displayName,
                 onAspectRatioChange = { viewModel.setAspectRatio(it) },
                 onMirrorFrontChange = { viewModel.setMirrorFrontCamera(it) },
-                onSmartHdrChange = { viewModel.setSmartHdrEnabled(it) },
+                onHdrModeChange = { viewModel.setHdrMode(it) },
                 onHighDetailChange = { viewModel.setHighDetailCapture(it) },
                 onJpegQualityChange = { viewModel.setJpegQuality(it) },
                 onSharpnessChange = { viewModel.setSharpnessProfile(it) },

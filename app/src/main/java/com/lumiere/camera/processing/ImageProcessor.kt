@@ -293,32 +293,35 @@ object ImageProcessor {
         focusPointNormalized: Pair<Float, Float>,
         fStop: Float,
         params: StyleShaderParams,
-        skinProtection: Float = 0.88f
+        skinProtection: Float = 0.88f,
+        sharpenStrength: Float = 0.18f
     ): Bitmap = coroutineScope {
-        val styled = applyPhotographicStyle(source, params, skinProtection, sharpenStrength = 0.16f)
+        val styled = applyPhotographicStyle(source, params, skinProtection, sharpenStrength)
         val w = styled.width
         val h = styled.height
 
-        // Virtual aperture maps f/1.4 (max creamy bokeh) -> f/16 (nearly all in focus)
+        // Virtual aperture maps f/1.4 (lush creamy DSLR bokeh) -> f/16 (nearly all sharp)
         val bokehStrength = ((16f - fStop.coerceIn(1.4f, 16f)) / 14.6f).coerceIn(0f, 1f)
         if (bokehStrength < 0.04f) return@coroutineScope styled
 
-        // Downscale by 4x for fast optical bokeh + bloom, then smoothly upsample
-        val bw = (w / 4).coerceAtLeast(64)
-        val bh = (h / 4).coerceAtLeast(64)
+        // Resolution-independent downscale (maxEdge = 480) ensures identical rich bokeh on 12MP & 50MP photos
+        val maxEdge = max(w, h).toFloat()
+        val downScale = (480f / maxEdge).coerceIn(0.06f, 0.5f)
+        val bw = (w * downScale).roundToInt().coerceAtLeast(120)
+        val bh = (h * downScale).roundToInt().coerceAtLeast(120)
         val small = Bitmap.createScaledBitmap(styled, bw, bh, true)
         val smallPx = IntArray(bw * bh)
         small.getPixels(smallPx, 0, bw, 0, 0, bw, bh)
 
-        // Subtle highlight lift in blurred pixels simulates specular bokeh discs
+        // Boost bright background lights into creamy optical bokeh highlights
         for (i in smallPx.indices) {
             val c = smallPx[i]
             val r = (c shr 16) and 0xFF
             val g = (c shr 8) and 0xFF
             val b = c and 0xFF
             val lum = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
-            if (lum > 0.78f) {
-                val boost = 1f + (lum - 0.78f) * 0.75f * bokehStrength
+            if (lum > 0.72f) {
+                val boost = 1f + (lum - 0.72f) * 1.15f * bokehStrength
                 smallPx[i] = Color.rgb(
                     (r * boost).roundToInt().coerceIn(0, 255),
                     (g * boost).roundToInt().coerceIn(0, 255),
@@ -327,13 +330,15 @@ object ImageProcessor {
             }
         }
 
-        val radius = (3 + (bokehStrength * 9f).roundToInt()).coerceIn(3, 12)
-        // Two-pass separable box blur approximates creamy Gaussian/disc bokeh very quickly
+        // 3-pass separable box blur closely matches circular Gaussian DSLR bokeh
+        val radius = (4 + (bokehStrength * 14f).roundToInt()).coerceIn(4, 18)
         val tmp = IntArray(bw * bh)
         boxBlurHorizontal(smallPx, tmp, bw, bh, radius)
         boxBlurVertical(tmp, smallPx, bw, bh, radius)
-        boxBlurHorizontal(smallPx, tmp, bw, bh, (radius * 0.7f).roundToInt().coerceAtLeast(2))
-        boxBlurVertical(tmp, smallPx, bw, bh, (radius * 0.7f).roundToInt().coerceAtLeast(2))
+        boxBlurHorizontal(smallPx, tmp, bw, bh, (radius * 0.85f).roundToInt().coerceAtLeast(3))
+        boxBlurVertical(tmp, smallPx, bw, bh, (radius * 0.85f).roundToInt().coerceAtLeast(3))
+        boxBlurHorizontal(smallPx, tmp, bw, bh, (radius * 0.70f).roundToInt().coerceAtLeast(2))
+        boxBlurVertical(tmp, smallPx, bw, bh, (radius * 0.70f).roundToInt().coerceAtLeast(2))
 
         val blurredSmall = Bitmap.createBitmap(smallPx, bw, bh, Bitmap.Config.ARGB_8888)
         val blurred = Bitmap.createScaledBitmap(blurredSmall, w, h, true)
@@ -346,23 +351,24 @@ object ImageProcessor {
         blurred.getPixels(blurPx, 0, w, 0, 0, w, h)
         blurred.recycle()
 
-        // Primary subject ellipse (either from detected faces or tap focus point)
+        // Tight natural subject matte so 65-75% of the background visibly blurs
         val subjectEllipses = if (faceRectsNormalized.isNotEmpty()) {
             faceRectsNormalized.flatMap { rect ->
                 val cx = rect.centerX()
                 val cy = rect.centerY()
-                val rx = (rect.width() * 0.92f).coerceAtLeast(0.14f)
-                val ry = (rect.height() * 1.15f).coerceAtLeast(0.18f)
-                // Head ellipse + shoulder/torso extension below face
+                val rx = (rect.width() * 0.72f).coerceIn(0.11f, 0.28f)
+                val ry = (rect.height() * 0.90f).coerceIn(0.13f, 0.34f)
                 listOf(
                     floatArrayOf(cx, cy, rx, ry),
-                    floatArrayOf(cx, (cy + rect.height() * 1.55f).coerceAtMost(1.0f), rx * 1.65f, ry * 1.45f)
+                    floatArrayOf(cx, (cy + rect.height() * 1.25f).coerceAtMost(0.98f), (rx * 1.45f).coerceAtMost(0.36f), (ry * 1.30f).coerceAtMost(0.42f))
                 )
             }
         } else {
+            val fx = focusPointNormalized.first.coerceIn(0.15f, 0.85f)
+            val fy = focusPointNormalized.second.coerceIn(0.15f, 0.85f)
             listOf(
-                floatArrayOf(focusPointNormalized.first, focusPointNormalized.second, 0.28f, 0.30f),
-                floatArrayOf(focusPointNormalized.first, (focusPointNormalized.second + 0.36f).coerceAtMost(1.0f), 0.38f, 0.36f)
+                floatArrayOf(fx, fy, 0.19f, 0.24f),
+                floatArrayOf(fx, (fy + 0.28f).coerceAtMost(0.98f), 0.26f, 0.28f)
             )
         }
 
@@ -385,29 +391,28 @@ object ImageProcessor {
                             val dy = (ny - e[1]) / e[3]
                             val d = hypot(dx.toDouble(), dy.toDouble()).toFloat()
                             val m = when {
-                                d <= 0.72f -> 1f
-                                d >= 1.28f -> 0f
+                                d <= 0.60f -> 1f
+                                d >= 1.15f -> 0f
                                 else -> {
-                                    val t = (d - 0.72f) / 0.56f
-                                    1f - (t * t * (3f - 2f * t)) // smoothstep
+                                    val t = (d - 0.60f) / 0.55f
+                                    1f - (t * t * (3f - 2f * t))
                                 }
                             }
                             if (m > sharpMask) sharpMask = m
                         }
 
                         val sc = sharpPx[rowOff + x]
-                        // Subtle edge protection: keep skin tones crisp inside transition band
-                        if (sharpMask in 0.08f..0.92f) {
+                        if (sharpMask in 0.10f..0.90f) {
                             val skin = ColorPipelineMath.skinToneWeight(
                                 ((sc shr 16) and 0xFF) / 255f,
                                 ((sc shr 8) and 0xFF) / 255f,
                                 (sc and 0xFF) / 255f
                             )
-                            sharpMask = (sharpMask + skin * 0.28f).coerceIn(0f, 1f)
+                            sharpMask = (sharpMask + skin * 0.30f).coerceIn(0f, 1f)
                         }
 
                         val bc = blurPx[rowOff + x]
-                        val blurW = (1f - sharpMask) * bokehStrength.coerceAtLeast(0.35f)
+                        val blurW = (1f - sharpMask) * bokehStrength
                         val keepW = 1f - blurW
                         val r = (((sc shr 16) and 0xFF) * keepW + ((bc shr 16) and 0xFF) * blurW).roundToInt().coerceIn(0, 255)
                         val g = (((sc shr 8) and 0xFF) * keepW + ((bc shr 8) and 0xFF) * blurW).roundToInt().coerceIn(0, 255)

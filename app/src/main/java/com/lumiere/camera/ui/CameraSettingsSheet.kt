@@ -29,8 +29,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumiere.camera.BuildConfig
 import com.lumiere.camera.camera.device.AspectRatioOption
 import com.lumiere.camera.camera.device.CameraSettings
+import com.lumiere.camera.camera.device.HdrModeOption
 import com.lumiere.camera.camera.device.JpegQualityOption
 import com.lumiere.camera.camera.device.SharpnessProfile
 import com.lumiere.camera.camera.device.TimerOption
@@ -49,7 +51,7 @@ fun CameraSettingsSheet(
     deviceName: String,
     onAspectRatioChange: (AspectRatioOption) -> Unit,
     onMirrorFrontChange: (Boolean) -> Unit,
-    onSmartHdrChange: (Boolean) -> Unit,
+    onHdrModeChange: (HdrModeOption) -> Unit,
     onHighDetailChange: (Boolean) -> Unit,
     onJpegQualityChange: (JpegQualityOption) -> Unit,
     onSharpnessChange: (SharpnessProfile) -> Unit,
@@ -89,7 +91,7 @@ fun CameraSettingsSheet(
             ) {
                 Column {
                     Text("Camera Settings", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text(deviceName, color = CameraYellow, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text("$deviceName · v${BuildConfig.VERSION_NAME}", color = CameraYellow, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
                 Text(
                     "Done",
@@ -121,11 +123,11 @@ fun CameraSettingsSheet(
                         onSelect = { onAspectRatioChange(AspectRatioOption.entries[it]) }
                     )
                     SettingsDivider()
-                    SettingsToggleRow(
-                        title = "Smart HDR Fusion",
-                        subtitle = "Exact exposure-bracketed 3-frame HDR with sharp fallback",
-                        checked = settings.smartHdrEnabled,
-                        onCheckedChange = onSmartHdrChange
+                    SettingsSegmentedRow(
+                        label = "HDR Mode",
+                        options = HdrModeOption.entries.map { it.label },
+                        selectedIndex = HdrModeOption.entries.indexOf(settings.hdrMode),
+                        onSelect = { onHdrModeChange(HdrModeOption.entries[it]) }
                     )
                     SettingsDivider()
                     SettingsToggleRow(
